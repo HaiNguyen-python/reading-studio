@@ -468,3 +468,12 @@ dialog.signin { width: min(460px, calc(100vw - 32px)); }
 .textLayer br::selection { background: transparent; }
 .textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
 .textLayer.selecting .endOfContent { top: 0; }
+
+/* v1.3: Bookstore link in the navbar (HaiEduTech books, new tab) */
+.store-link { display: inline-flex; align-items: center; gap: 6px; }
+.store-link svg { width: 16px; height: 16px; color: var(--accent); }
+.topnav .store-link { margin-left: 6px; padding-left: 14px; position: relative; }
+.topnav .store-link::before { content: ''; position: absolute; left: 3px; top: 25%; bottom: 25%; width: 1px; background: var(--line); }
+.mobile-tabs .store-link { margin-left: auto; }
+.store-icon { display: none; }
+@media (max-width: 920px) { .store-icon { display: inline-grid; place-items: center; color: var(--accent); } }
