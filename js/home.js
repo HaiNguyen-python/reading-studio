@@ -1,0 +1,507 @@
+// Home screens: Library, Vocabulary (with spaced review), Reading list, Progress, and adding documents.
+import { account } from './account.js';
+import { db, getSettings, setSetting } from './db.js';
+import { openPdf, pdfInfo, coverImage, guessTitle } from './pdf.js';
+import { apa } from './related.js';
+import { $, $$, esc, uid, toast, ago, minutes, download, today, I, wordCount } from './util.js';
+
+const TABS = [['library', 'Library'], ['vocab', 'Vocabulary'], ['list', 'Reading list'], ['progress', 'Progress']];
+const MAX_FILE = 200 * 1024 * 1024;
+
+export async function renderHome(root, tab = 'library') {
+  const s = await getSettings();
+  const signed = account.signedIn();
+  root.innerHTML = `
+    <header class="top">
+      <a class="brand" href="#/"><span class="logo">${I.book}</span><span><b>Reading Studio</b><small>HaiEduTech</small></span></a>
+      <span class="grow"></span>
+      <button class="icon" data-settings title="Settings" aria-label="Settings">${I.settings}</button>
+      <div class="who">${signed
+        ? `<span class="dot" aria-hidden="true"></span><span class="tiny muted">AI on</span><button class="btn small quiet" data-signout>Sign out</button>`
+        : '<button class="btn small primary" data-signin>Sign in</button>'}</div>
+    </header>
+    <main class="home">
+      ${tab === 'library' ? hero() : ''}
+      <nav class="tabs" role="tablist">${TABS.map(([id, label]) => `<a class="tab ${id === tab ? 'on' : ''}" role="tab" href="#/${id === 'library' ? '' : id}">${label}<span class="count" data-count="${id}"></span></a>`).join('')}</nav>
+      <section id="tabbody"></section>
+    </main>
+    <input type="file" id="file" accept="application/pdf,.pdf,.txt,text/plain" multiple hidden>`;
+  bindCommon(root, s);
+  counts(root);
+  const body = $('#tabbody', root);
+  if (tab === 'library') await library(body);
+  else if (tab === 'vocab') await vocab(body);
+  else if (tab === 'list') await readingList(body);
+  else if (tab === 'progress') await progress(body, s);
+}
+
+function hero() {
+  return `<div class="hero">
+    <div>
+      <h1>Read research with confidence.</h1>
+      <p class="lead">Open a PDF, highlight and take notes, translate hard parts into Vietnamese, get clear summaries, and find related papers. Everything you read stays on your device.</p>
+      <ul class="feat">
+        <li>${I.translate}<span>Translate any sentence or paragraph into Vietnamese, with key terms</span></li>
+        <li>${I.sparkle}<span>Summaries of a page, a chapter or the whole paper (aim, method, findings)</span></li>
+        <li>${I.chat}<span>Ask questions about the document and get answers with page numbers</span></li>
+        <li>${I.note}<span>Highlights and notes in four colours, exported to Markdown</span></li>
+        <li>${I.word}<span>Save academic words and review them with flashcards</span></li>
+        <li>${I.globe}<span>Related reading from OpenAlex with free PDFs and APA references</span></li>
+      </ul>
+    </div>
+    <div class="drop" id="drop">
+      <div class="big">${I.upload}</div>
+      <div><b>Drop a PDF here</b><div class="muted tiny">or choose a file · up to 200 MB · stays in this browser</div></div>
+      <div class="row">
+        <button class="btn primary" data-pick>${I.upload} Open PDF</button>
+        <button class="btn" data-paste>${I.text} Paste text</button>
+        <button class="btn" data-url>${I.link} From a link</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+async function counts(root) {
+  const [docs, words, list] = await Promise.all([db.all('docs'), db.all('vocab'), db.all('list')]);
+  const due = words.filter((w) => w.due <= today()).length;
+  const set = (id, v) => { const el = $(`[data-count="${id}"]`, root); if (el) el.textContent = v || ''; };
+  set('library', docs.length);
+  set('vocab', due ? `${due} due` : words.length);
+  set('list', list.length);
+}
+
+function bindCommon(root, s) {
+  root.onclick = async (e) => {
+    const t = e.target;
+    if (t.closest('[data-signin]')) account.signIn();
+    else if (t.closest('[data-signout]')) { await account.signOut(); toast('Signed out on this site'); renderHome(root, currentTab()); }
+    else if (t.closest('[data-pick]')) $('#file', root).click();
+    else if (t.closest('[data-paste]')) pasteDialog();
+    else if (t.closest('[data-url]')) urlDialog();
+    else if (t.closest('[data-settings]')) settingsDialog(root);
+  };
+  $('#file', root).onchange = async (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    let last = null;
+    for (const f of files) last = (await addFile(f)) || last;
+    if (last) location.hash = `#/read/${last}`;
+  };
+  const drop = $('#drop', root);
+  if (drop) {
+    ['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); }));
+    ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, () => drop.classList.remove('over')));
+    drop.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      const files = Array.from(e.dataTransfer.files || []);
+      let last = null;
+      for (const f of files) last = (await addFile(f)) || last;
+      if (last) location.hash = `#/read/${last}`;
+    });
+  }
+}
+
+const currentTab = () => (location.hash.replace(/^#\/?/, '').split('/')[0] || 'library');
+
+// ------------------------------------------------------------------ adding documents
+let busy = null;
+function showBusy(msg) {
+  if (!busy) { busy = document.createElement('div'); busy.className = 'toast'; document.body.append(busy); }
+  busy.innerHTML = `<span class="loading" style="color:#fff"><span class="spin"></span>${esc(msg)}</span>`;
+}
+function hideBusy() { if (busy) { busy.remove(); busy = null; } }
+
+export async function addFile(file) {
+  const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+  const isTxt = file.type === 'text/plain' || /\.(txt|md)$/i.test(file.name);
+  if (!isPdf && !isTxt) { toast(`${file.name}: only PDF and text files can be opened.`); return null; }
+  if (file.size > MAX_FILE) { toast(`${file.name} is larger than 200 MB.`); return null; }
+  const docs = await db.all('docs');
+  const same = docs.find((d) => d.fileName === file.name && d.size === file.size);
+  if (same && same.missing && isPdf) {
+    await db.put('files', new Blob([await file.arrayBuffer()], { type: 'application/pdf' }), same.id);
+    delete same.missing;
+    await db.put('docs', same);
+    toast('File reconnected. Your notes are back.');
+    return same.id;
+  }
+  if (same) { toast('This file is already in your library.'); return same.id; }
+  if (isTxt) return addText(file.name.replace(/\.(txt|md)$/i, ''), await file.text(), { fileName: file.name });
+  showBusy(`Opening ${file.name}…`);
+  try {
+    return await addPdfData(new Uint8Array(await file.arrayBuffer()), { fileName: file.name, size: file.size, title: file.name.replace(/\.pdf$/i, '') });
+  } catch (e) {
+    toast(e && e.name === 'PasswordException' ? 'This PDF is password-protected and cannot be opened.' : `Could not open ${file.name}. Is it a valid PDF?`, 4000);
+    return null;
+  } finally { hideBusy(); }
+}
+
+async function addPdfData(bytes, { fileName, size, title: givenTitle, source }) {
+  let title = givenTitle;
+  const blob = new Blob([bytes], { type: 'application/pdf' });
+  const pdf = await openPdf(bytes.slice());
+  const [info, cover, guessed] = await Promise.all([pdfInfo(pdf), coverImage(pdf), guessTitle(pdf)]);
+  // File names like "1-s2.0-S0360131523001-main" or "paper_v2" say little; the heading on page 1 is better.
+  const plainName = title && /[a-z]{3,}.*\s/i.test(title) && !/\d{4,}|_/.test(title);
+  title = info.title || (plainName ? title : guessed || title);
+  const doc = {
+    id: uid(), kind: 'pdf', title: info.title || title || 'Untitled PDF', author: info.author || '', pages: pdf.numPages,
+    size: size || bytes.length, fileName: fileName || '', source: source || '', addedAt: Date.now(), openedAt: 0, lastPage: 1, maxPage: 1, seconds: 0, cover,
+  };
+  try { pdf.destroy(); } catch { /* fine */ }
+  await db.put('files', blob, doc.id);
+  await db.put('docs', doc);
+  db.persist();
+  return doc.id;
+}
+
+async function addText(title, text, extra = {}) {
+  const clean = String(text || '').replace(/\r/g, '').trim();
+  if (wordCount(clean) < 20) { toast('Paste a longer text (at least a paragraph).'); return null; }
+  const doc = { id: uid(), kind: 'text', title: title || clean.split('\n')[0].slice(0, 80), author: extra.author || '', pages: 1, size: clean.length,
+    fileName: extra.fileName || '', source: extra.source || '', addedAt: Date.now(), openedAt: 0, lastPage: 1, maxPage: 1, seconds: 0, cover: '' };
+  await db.put('files', clean.slice(0, 600000), doc.id);
+  await db.put('docs', doc);
+  db.persist();
+  return doc.id;
+}
+
+function dialog(html, onSubmit) {
+  const d = document.createElement('dialog');
+  d.innerHTML = `<form method="dialog">${html}</form>`;
+  document.body.append(d);
+  d.addEventListener('close', () => d.remove());
+  d.querySelector('form').addEventListener('submit', async (e) => {
+    if (e.submitter && e.submitter.value === 'cancel') return;
+    e.preventDefault();
+    const ok = await onSubmit(d.querySelector('form'), d);
+    if (ok !== false) d.close();
+  });
+  d.showModal();
+  return d;
+}
+
+function pasteDialog() {
+  dialog(`<h3>Paste text</h3>
+    <p class="muted tiny" style="margin:0">An article, a chapter or notes. Blank lines separate paragraphs.</p>
+    <label>Title<input class="input" name="title" placeholder="Title of the text"></label>
+    <label>Text<textarea class="input" name="text" rows="10" required placeholder="Paste the text here"></textarea></label>
+    <label>Source (optional)<input class="input" name="source" placeholder="Website, book or link"></label>
+    <div class="row"><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn primary">Add and read</button></div>`,
+  async (f) => {
+    const id = await addText(f.title.value.trim(), f.text.value, { source: f.source.value.trim() });
+    if (!id) return false;
+    location.hash = `#/read/${id}`;
+  });
+}
+
+function urlDialog() {
+  dialog(`<h3>Open a PDF from a link</h3>
+    <label>PDF address<input class="input" name="url" type="url" required placeholder="https://arxiv.org/pdf/…"></label>
+    <p class="muted tiny" style="margin:0">Some websites do not allow other sites to load their files. If it does not work, download the PDF and open the file instead.</p>
+    <div class="row"><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn primary">Open</button></div>`,
+  async (f) => {
+    const url = f.url.value.trim();
+    if (!/^https:\/\//i.test(url)) { toast('Use an https:// link.'); return false; }
+    const id = await addFromUrl(url);
+    if (!id) return false;
+    location.hash = `#/read/${id}`;
+  });
+}
+
+export async function addFromUrl(url, title) {
+  showBusy('Downloading the PDF…');
+  try {
+    const r = await fetch(url, { mode: 'cors' });
+    if (!r.ok) throw new Error(String(r.status));
+    const buf = new Uint8Array(await r.arrayBuffer());
+    if (buf.length > MAX_FILE) { toast('This PDF is larger than 200 MB.'); return null; }
+    if (String.fromCharCode(...buf.slice(0, 5)) !== '%PDF-') { toast('That link is a web page, not a PDF file. Look for a "PDF" or "Download" link on it.', 5000); return null; }
+    const name = decodeURIComponent(new URL(url).pathname.split('/').pop() || 'document').replace(/\.pdf$/i, '');
+    return await addPdfData(buf, { fileName: name, size: buf.length, title: title || name, source: url });
+  } catch {
+    toast('This website does not let other sites download its PDF. Open the link, download the file, then open it here.', 6000);
+    return null;
+  } finally { hideBusy(); }
+}
+
+function settingsDialog(root) {
+  getSettings().then((s) => {
+    dialog(`<h3>Settings</h3>
+      <label>Theme<select class="input" name="theme">${['light', 'sepia', 'dark'].map((t) => `<option ${t === s.theme ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label>AI answers in<select class="input" name="lang">${[['both', 'English and Vietnamese'], ['en', 'English'], ['vi', 'Vietnamese']].map(([v, l]) => `<option value="${v}" ${v === s.lang ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>My English level (for vocabulary)<select class="input" name="level">${['b1', 'b2', 'c1', 'c2'].map((l) => `<option value="${l}" ${l === s.level ? 'selected' : ''}>${l.toUpperCase()}</option>`).join('')}</select></label>
+      <label>Daily reading goal (minutes)<input class="input" name="goal" type="number" min="5" max="300" value="${s.goal}"></label>
+      <div class="card" style="box-shadow:none"><b>Backup</b><p class="muted tiny" style="margin:4px 0 8px">Notes, words, reading list and reading time are saved in this browser only. Download a backup to keep them safe or move them to another device (PDF files are not included).</p>
+        <div class="row" style="justify-content:flex-start"><button class="btn small" type="button" data-backup>${I.download} Download backup</button><label class="btn small" style="flex-direction:row;color:var(--ink)">${I.upload} Restore<input type="file" accept=".json,application/json" data-restore hidden></label></div></div>
+      <p class="tiny muted" style="margin:0">Reading Studio by HaiEduTech · <a href="privacy.html" target="_blank">Privacy</a></p>
+      <div class="row"><button class="btn" value="cancel" formnovalidate>Close</button><button class="btn primary">Save</button></div>`,
+    async (f) => {
+      await setSetting('theme', f.theme.value);
+      await setSetting('lang', f.lang.value);
+      await setSetting('level', f.level.value);
+      await setSetting('goal', Math.min(300, Math.max(5, parseInt(f.goal.value, 10) || 20)));
+      document.documentElement.dataset.theme = f.theme.value;
+      renderHome(root, currentTab());
+    });
+    const d = $$('dialog').pop();
+    $('[data-backup]', d).onclick = backup;
+    $('[data-restore]', d).onchange = (e) => restore(e.target.files[0], root, d);
+  });
+}
+
+async function backup() {
+  const data = { app: 'reading-studio', version: 1, at: new Date().toISOString() };
+  for (const s of ['docs', 'notes', 'vocab', 'list', 'days']) data[s] = await db.all(s);
+  data.docs = data.docs.map(({ cover, ...d }) => d);
+  const texts = {};
+  for (const d of data.docs) if (d.kind === 'text') texts[d.id] = await db.get('files', d.id);
+  data.texts = texts;
+  download(`reading-studio-backup-${today()}.json`, JSON.stringify(data), 'application/json');
+}
+
+async function restore(file, root, d) {
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    if (data.app !== 'reading-studio') throw new Error('not a backup');
+    const have = new Set((await db.all('docs')).map((x) => x.id));
+    for (const doc of data.docs || []) {
+      if (have.has(doc.id)) continue;
+      if (doc.kind === 'text' && data.texts && data.texts[doc.id]) { await db.put('files', data.texts[doc.id], doc.id); await db.put('docs', doc); }
+      else if (doc.kind === 'pdf') await db.put('docs', { ...doc, missing: true });
+    }
+    for (const s of ['notes', 'vocab', 'list']) for (const row of data[s] || []) await db.put(s, row);
+    for (const row of data.days || []) {
+      const cur = await db.get('days', row.day);
+      if (!cur || cur.seconds < row.seconds) await db.put('days', row);
+    }
+    toast('Backup restored. Open each PDF again to reconnect its file.', 5000);
+    d.close();
+    renderHome(root, currentTab());
+  } catch {
+    toast('That file is not a Reading Studio backup.');
+  }
+}
+
+// ------------------------------------------------------------------ Library
+async function library(body) {
+  const docs = (await db.all('docs')).sort((a, b) => (b.openedAt || b.addedAt) - (a.openedAt || a.addedAt));
+  if (!docs.length) {
+    body.innerHTML = `<div class="empty">${I.book}<p>Your library is empty. Open a PDF to start reading.</p></div>`;
+    return;
+  }
+  body.innerHTML = `<div class="toolbar"><input class="input" type="search" placeholder="Search your library" data-libq aria-label="Search your library"></div>
+    <div class="grid" id="docs"></div>`;
+  const draw = (q = '') => {
+    const ql = q.toLowerCase();
+    const shown = docs.filter((d) => !ql || `${d.title} ${d.author}`.toLowerCase().includes(ql));
+    $('#docs', body).innerHTML = shown.map((d) => {
+      const pct = d.kind === 'pdf' ? Math.round(((d.maxPage || 1) / Math.max(1, d.pages)) * 100) : 0;
+      return `<article class="card doc" data-open="${d.id}" tabindex="0" aria-label="${esc(d.title)}">
+        <div class="cover">${d.cover ? `<img src="${d.cover}" alt="" loading="lazy">` : d.kind === 'text' ? I.text : I.book}</div>
+        <h3>${esc(d.title)}</h3>
+        <div class="meta">${d.author ? `<span>${esc(d.author.slice(0, 40))}</span>` : ''}<span>${d.kind === 'pdf' ? `${d.pages} pages` : 'Article'}</span>${d.seconds ? `<span>${minutes(d.seconds)} read</span>` : ''}<span>${d.openedAt ? `opened ${ago(d.openedAt)}` : 'new'}</span></div>
+        ${d.kind === 'pdf' ? `<div class="bar" title="Read up to page ${d.maxPage || 1}"><i style="width:${pct}%"></i></div>` : ''}
+        ${d.missing ? '<span class="chip">File missing: open the PDF again</span>' : ''}
+        <button class="icon menu" data-del="${d.id}" title="Remove from library" aria-label="Remove ${esc(d.title)}">${I.trash}</button>
+      </article>`;
+    }).join('') || '<p class="muted">No documents match.</p>';
+  };
+  draw();
+  $('[data-libq]', body).addEventListener('input', (e) => draw(e.target.value));
+  body.addEventListener('click', async (e) => {
+    const del = e.target.closest('[data-del]');
+    if (del) {
+      e.stopPropagation();
+      const doc = docs.find((d) => d.id === del.dataset.del);
+      if (!doc) return;
+      const notes = (await db.byDoc('notes', doc.id)).length;
+      const card = del.closest('.doc');
+      if (!del.dataset.sure) {
+        del.dataset.sure = '1';
+        del.innerHTML = `<span class="tiny" style="padding:0 6px">Remove${notes ? ` (+${notes} notes)` : ''}?</span>`;
+        del.style.width = 'auto';
+        setTimeout(() => { if (del.isConnected) { delete del.dataset.sure; del.innerHTML = I.trash; del.style.width = ''; } }, 4000);
+        return;
+      }
+      await db.delDoc(doc.id);
+      docs.splice(docs.indexOf(doc), 1);
+      card.remove();
+      toast('Removed from your library');
+      return;
+    }
+    const open = e.target.closest('[data-open]');
+    if (open) {
+      const doc = docs.find((d) => d.id === open.dataset.open);
+      if (doc && doc.missing) { toast('Open the same PDF file again to reconnect it.'); $('#file').click(); return; }
+      location.hash = `#/read/${open.dataset.open}`;
+    }
+  });
+  body.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('[data-open]')) location.hash = `#/read/${e.target.dataset.open}`; });
+}
+
+// ------------------------------------------------------------------ Vocabulary (SM-2 style review)
+export function schedule(w, grade) {
+  // grade: 0 again, 1 hard, 2 good, 3 easy
+  const next = { ...w };
+  if (grade === 0) { next.reps = 0; next.ivl = 0; next.ease = Math.max(1.3, (w.ease || 2.5) - 0.2); }
+  else {
+    next.reps = (w.reps || 0) + 1;
+    const ease = Math.max(1.3, (w.ease || 2.5) + [0, -0.15, 0, 0.15][grade]);
+    next.ease = ease;
+    if (next.reps === 1) next.ivl = grade === 3 ? 3 : 1;
+    else if (next.reps === 2) next.ivl = grade === 1 ? 3 : grade === 3 ? 8 : 6;
+    else next.ivl = Math.round((w.ivl || 1) * (grade === 1 ? 1.2 : grade === 3 ? ease * 1.3 : ease));
+  }
+  const d = new Date();
+  d.setDate(d.getDate() + next.ivl);
+  next.due = today(d);
+  return next;
+}
+
+async function vocab(body) {
+  const words = (await db.all('vocab')).sort((a, b) => b.at - a.at);
+  const due = words.filter((w) => w.due <= today());
+  if (!words.length) { body.innerHTML = `<div class="empty">${I.word}<p>No words yet. While reading, select a word and press <b>Word</b> or <b>Define</b>.</p></div>`; return; }
+  body.innerHTML = `<div class="toolbar">
+      <button class="btn primary" data-review ${due.length ? '' : 'disabled'}>${I.cards} Review ${due.length} due</button>
+      <input class="input" type="search" placeholder="Search words" data-vq aria-label="Search words">
+      <span class="grow"></span>
+      <button class="btn small" data-csv>${I.download} CSV</button>
+    </div>
+    <div id="review"></div>
+    <div class="list" id="words"></div>`;
+  const draw = (q = '') => {
+    const ql = q.toLowerCase();
+    $('#words', body).innerHTML = words.filter((w) => !ql || `${w.word} ${w.vi} ${w.en}`.toLowerCase().includes(ql)).map((w) => `
+      <div class="card item"><div class="body"><h4>${esc(w.word)} <span class="chip">${esc(w.pos || '')}</span></h4>
+        ${w.vi ? `<p class="vi" style="font-family:var(--serif)">${esc(w.vi)}</p>` : ''}${w.en ? `<p class="tiny muted">${esc(w.en)}</p>` : ''}
+        ${w.example ? `<p class="tiny"><i>${esc(w.example)}</i></p>` : ''}
+        <p class="tiny muted">${esc(w.docTitle || '')}${w.page ? ` · p. ${w.page}` : ''} · next review ${w.due <= today() ? 'today' : w.due}</p></div>
+        <button class="icon" data-delw="${w.id}" aria-label="Delete ${esc(w.word)}">${I.trash}</button></div>`).join('');
+  };
+  draw();
+  $('[data-vq]', body).addEventListener('input', (e) => draw(e.target.value));
+  body.addEventListener('click', async (e) => {
+    const d = e.target.closest('[data-delw]');
+    if (d) { await db.del('vocab', d.dataset.delw); words.splice(words.findIndex((w) => w.id === d.dataset.delw), 1); d.closest('.card').remove(); return; }
+    if (e.target.closest('[data-csv]')) {
+      const q = (s) => `"${String(s || '').replace(/"/g, '""')}"`;
+      download(`reading-studio-words-${today()}.csv`, `﻿word,part of speech,vietnamese,english,example,source\n${words.map((w) => [w.word, w.pos, w.vi, w.en, w.example, w.docTitle].map(q).join(',')).join('\n')}`, 'text/csv');
+      return;
+    }
+    if (e.target.closest('[data-review]')) review(body, due.slice(0, 40));
+  });
+}
+
+function review(body, queue) {
+  const box = $('#review', body);
+  let i = 0, shown = false;
+  const draw = () => {
+    if (i >= queue.length) { box.innerHTML = `<div class="card flash"><div class="word">Done for today</div><p class="muted">You reviewed ${queue.length} words.</p><button class="btn" data-backwords>Back to words</button></div>`; return; }
+    const w = queue[i];
+    box.innerHTML = `<div class="card flash" tabindex="-1">
+      <p class="tiny muted">${i + 1} / ${queue.length}</p>
+      <div class="word">${esc(w.word)}</div>
+      ${w.example ? `<p class="ctx">${esc(w.example)}</p>` : ''}
+      ${shown ? `<p class="vi" style="font-family:var(--serif);font-size:1.25rem">${esc(w.vi)}</p><p class="muted">${esc(w.en)}</p>
+        <div class="grade"><button class="btn" data-g="0">Again</button><button class="btn" data-g="1">Hard</button><button class="btn primary" data-g="2">Good</button><button class="btn" data-g="3">Easy</button></div>`
+        : '<div class="grade"><button class="btn primary" data-showw>Show meaning</button></div>'}
+    </div>`;
+    box.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  };
+  box.onclick = async (e) => {
+    if (e.target.closest('[data-backwords]')) { vocab(body); return; }
+    if (e.target.closest('[data-showw]')) { shown = true; draw(); return; }
+    const g = e.target.closest('[data-g]');
+    if (!g) return;
+    const grade = +g.dataset.g;
+    const next = schedule(queue[i], grade);
+    await db.put('vocab', next);
+    if (grade === 0) queue.push(next);
+    i++; shown = false; draw();
+  };
+  draw();
+}
+
+// ------------------------------------------------------------------ Reading list
+async function readingList(body) {
+  const items = (await db.all('list')).sort((a, b) => b.at - a.at);
+  if (!items.length) { body.innerHTML = `<div class="empty">${I.globe}<p>Papers you save from <b>Related</b> in the reader appear here.</p></div>`; return; }
+  const status = { 'to-read': 'To read', reading: 'Reading', done: 'Done' };
+  body.innerHTML = `<div class="toolbar"><button class="btn small" data-refs>${I.copy} Copy all as APA references</button></div><div class="list">${items.map((p) => `
+    <div class="card item paper" data-lid="${esc(p.id)}"><div class="body">
+      <h4>${esc(p.title)}</h4>
+      <div class="m">${esc((p.authors || []).slice(0, 3).join(', '))}${(p.authors || []).length > 3 ? ' et al.' : ''}${p.year ? ` · ${p.year}` : ''}${p.venue ? ` · ${esc(p.venue)}` : ''}</div>
+      ${p.fromDoc ? `<p class="tiny muted">Found while reading: ${esc(p.fromDoc)}</p>` : ''}
+      <div class="toolbar" style="margin:8px 0 0">
+        <select class="input" style="width:auto" data-status aria-label="Status">${Object.entries(status).map(([k, v]) => `<option value="${k}" ${p.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+        ${p.pdf ? `<button class="btn small primary" data-readpdf>${I.book} Read here</button><a class="btn small" href="${esc(p.pdf)}" target="_blank" rel="noopener">${I.download} PDF</a>` : ''}
+        ${p.url ? `<a class="btn small quiet" href="${esc(p.url)}" target="_blank" rel="noopener">${I.external} Open</a>` : ''}
+        <button class="btn small quiet" data-apa>${I.copy} APA</button>
+        <button class="icon" data-dell aria-label="Remove">${I.trash}</button>
+      </div></div></div>`).join('')}</div>`;
+  const find = (el) => items.find((p) => p.id === el.closest('[data-lid]').dataset.lid);
+  body.addEventListener('change', async (e) => {
+    if (!e.target.matches('[data-status]')) return;
+    const p = find(e.target);
+    p.status = e.target.value;
+    await db.put('list', p);
+  });
+  body.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-refs]')) {
+      const refs = items.map(apa).sort().join('\n\n');
+      navigator.clipboard.writeText(refs).then(() => toast('References copied (APA 7). Check them before you submit.'), () => toast('Copy is blocked'));
+      return;
+    }
+    const card = e.target.closest('[data-lid]');
+    if (!card) return;
+    const p = find(card);
+    if (e.target.closest('[data-dell]')) { await db.del('list', p.id); card.remove(); return; }
+    if (e.target.closest('[data-apa]')) { navigator.clipboard.writeText(apa(p)).then(() => toast('APA reference copied'), () => toast('Copy is blocked')); return; }
+    if (e.target.closest('[data-readpdf]')) {
+      const id = await addFromUrl(p.pdf, p.title);
+      if (id) { p.status = p.status === 'to-read' ? 'reading' : p.status; await db.put('list', p); location.hash = `#/read/${id}`; }
+    }
+  });
+}
+
+// ------------------------------------------------------------------ Progress
+async function progress(body, s) {
+  const days = await db.all('days');
+  const byDay = Object.fromEntries(days.map((d) => [d.day, d]));
+  const last = [];
+  for (let i = 13; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); last.push(today(d)); }
+  let streak = 0;
+  for (let i = 0; ; i++) {
+    const d = new Date(); d.setDate(d.getDate() - i);
+    const rec = byDay[today(d)];
+    if (rec && rec.seconds >= 60) streak++;
+    else if (i === 0) continue; // today not started yet does not break the streak
+    else break;
+    if (i > 3650) break;
+  }
+  const todaySec = (byDay[today()] || {}).seconds || 0;
+  const week = last.slice(-7).reduce((a, d) => a + ((byDay[d] || {}).seconds || 0), 0);
+  const total = days.reduce((a, d) => a + d.seconds, 0);
+  const [docs, words, notes] = await Promise.all([db.all('docs'), db.all('vocab'), db.all('notes')]);
+  const max = Math.max(s.goal * 60, ...last.map((d) => (byDay[d] || {}).seconds || 0));
+  body.innerHTML = `
+    <div class="stats">
+      <div class="card stat"><b>${Math.round(todaySec / 60)} / ${s.goal} min</b><span>Today · goal ${s.goal} min</span><div class="bar" style="margin-top:8px"><i style="width:${Math.min(100, (todaySec / (s.goal * 60)) * 100)}%"></i></div></div>
+      <div class="card stat"><b>${streak} ${streak === 1 ? 'day' : 'days'}</b><span>Reading streak</span></div>
+      <div class="card stat"><b>${minutes(week)}</b><span>This week</span></div>
+      <div class="card stat"><b>${minutes(total)}</b><span>All time</span></div>
+      <div class="card stat"><b>${docs.length}</b><span>Documents</span></div>
+      <div class="card stat"><b>${notes.length}</b><span>Highlights and notes</span></div>
+      <div class="card stat"><b>${words.length}</b><span>Words saved</span></div>
+    </div>
+    <div class="card"><div class="section-head"><h2>Last 14 days</h2><span class="muted tiny">minutes of active reading</span></div>
+      <div class="chart" role="img" aria-label="Minutes read on each of the last 14 days">${last.map((d) => {
+        const sec = (byDay[d] || {}).seconds || 0;
+        return `<div class="col ${sec >= s.goal * 60 ? 'goal' : ''}" title="${d}: ${Math.round(sec / 60)} min"><i style="height:${Math.max(1, (sec / max) * 100)}%"></i><span>${d.slice(8)}</span></div>`;
+      }).join('')}</div>
+      <p class="tiny muted">Time counts only while you are actively reading (scrolling, selecting or using the tools). Green days reached the goal.</p>
+    </div>`;
+}
