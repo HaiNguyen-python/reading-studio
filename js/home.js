@@ -10,7 +10,7 @@ import { syncState, syncNow } from './sync.js';
 
 const TABS = [['library', 'Library'], ['vocab', 'Vocabulary'], ['list', 'Reading list'], ['progress', 'Progress']];
 // The HaiEduTech bookstore (books with audio for English, exams and research skills), opened in a new tab.
-const BOOKSTORE = 'https://bookstore.haiedutech.com/?utm_source=reading-studio&utm_medium=navbar';
+const BOOKSTORE = 'https://haiedutech.com/books?utm_source=reading-studio&utm_medium=navbar';
 const storeLink = (cls = '') => `<a class="store-link ${cls}" href="${BOOKSTORE}" target="_blank" rel="noopener" title="Books from the HaiEduTech bookstore (opens in a new tab)">${I.book}<span>Bookstore</span></a>`;
 const MAX_FILE = 200 * 1024 * 1024;
 
