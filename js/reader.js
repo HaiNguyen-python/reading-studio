@@ -4,8 +4,16 @@ import { db, getSettings, setSetting } from './db.js';
 import { openPdf, allText, outline as pdfOutline, pdfjs } from './pdf.js';
 import { $, $$, esc, uid, debounce, toast, today, I, wordCount, keysDialog } from './util.js';
 import { Panel } from './panel.js';
+import { langName, langShort } from './langs.js';
 
 const COLORS = ['yellow', 'green', 'blue', 'pink'];
+const READ_SECONDS = 20;
+/** 75 -> "1 min", 5400 -> "1 h 30 min". */
+export const fmtTime = (sec) => {
+  const m = Math.round(sec / 60);
+  if (m < 60) return `${Math.max(m, sec > 0 ? 1 : 0)} min`;
+  return `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
+};
 const ZOOMS = [0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 const MAX_CANVAS_PIXELS = 16e6;
 
@@ -336,7 +344,7 @@ export class Reader {
           <button class="icon" data-act="back" title="Library (Esc)" aria-label="Back to library">${I.back}</button>
           <img class="brand-logo sm hide-sm" src="icons/logo-64.png" width="28" height="28" alt="HaiEduTech" data-act="back" title="Library">
           <button class="icon" data-act="side" title="Contents and search" aria-label="Contents and search">${I.list}</button>
-          <div class="title">${esc(doc.title)}<small>${esc(doc.author || (doc.kind === 'text' ? 'Article' : 'PDF'))}</small></div>
+          <div class="title">${esc(doc.title)}<small><span>${esc(doc.author || (doc.kind === 'text' ? 'Article' : 'PDF'))}</span><span class="rtime"></span></small></div>
           <div class="pageno"><input aria-label="Page" inputmode="numeric" value="1"><span class="of">/ <span class="total">…</span></span></div>
           <span class="sep hide-sm"></span>
           <button class="icon hide-sm" data-act="zout" title="Zoom out (−)" aria-label="Zoom out">${I.minus}</button>
@@ -352,6 +360,9 @@ export class Reader {
           <aside class="side" hidden>
             <div class="toolbar" style="margin:4px 0 10px"><input class="input" id="find" type="search" placeholder="Search in document" aria-label="Search in document"></div>
             <div id="hits"></div>
+            <h4>Reading progress</h4>
+            <div class="readstat" id="readstat"></div>
+            <div class="pagemap" id="pagemap" aria-label="Pages (green = read)"></div>
             <h4 id="olh" hidden>Contents</h4>
             <div id="outline"></div>
           </aside>
@@ -381,6 +392,9 @@ export class Reader {
       return;
     }
     $('.total', this.root).textContent = this.view.n;
+    this.readPages = new Set((doc.readPages || []).filter((p) => p >= 1 && p <= this.view.n));
+    this.pageTime = {};
+    this.renderReadMap();
     this.notes = await db.byDoc('notes', doc.id);
     this.drawAllHighlights();
     this.panel = new Panel(this, this.toolsEl);
@@ -546,6 +560,10 @@ export class Reader {
       this.activeAt = Date.now();
       const p = this.view.currentPage();
       if (p !== this.page) {
+        const prev = $(`#pagemap .cur`, this.root);
+        if (prev) prev.classList.remove('cur');
+        const cur = $(`#pagemap [data-page="${p}"]`, this.root);
+        if (cur) cur.classList.add('cur');
         this.page = p;
         $('.pageno input', this.root).value = p;
         this.pagesSeen.add(p);
@@ -606,7 +624,7 @@ export class Reader {
     bar.innerHTML = `${COLORS.map((c) => `<button class="sw ${c}" data-c="${c}" title="Highlight ${c}" aria-label="Highlight ${c}"></button>`).join('')}
       <span class="div"></span>
       <button data-a="note" title="Highlight and add a note">${I.note}<span>Note</span></button>
-      <button data-a="translate" title="Translate into Vietnamese (T)">${I.translate}<span>Dịch</span></button>
+      <button data-a="translate" title="Translate into ${esc(langName(this.settings.target))} (T)">${I.translate}<span>Translate · ${langShort(this.settings.target)}</span></button>
       ${short ? `<button data-a="define" title="Look up the word">${I.word}<span>Define</span></button>` : `<button data-a="explain" title="Explain in context">${I.bulb}<span>Explain</span></button>`}
       <button data-a="ask" title="Ask AI about this">${I.chat}<span>Ask</span></button>
       ${short ? `<button data-a="save" title="Save to vocabulary">${I.plus}<span>Word</span></button>` : ''}
@@ -773,15 +791,55 @@ export class Reader {
     const active = !document.hidden && now - this.activeAt < 90000;
     const sec = active ? Math.min(30, (now - last) / 1000) : 0;
     if (!sec && !final) return;
+    // A page counts as read after READ_SECONDS of active reading on it.
+    let newly = 0;
+    if (sec && this.readPages) {
+      const p = this.page;
+      this.pageTime[p] = (this.pageTime[p] || 0) + sec;
+      if (this.pageTime[p] >= READ_SECONDS && !this.readPages.has(p)) { this.readPages.add(p); newly++; this.markRead(p); }
+    }
     const day = today();
     const rec = (await db.get('days', day)) || { day, seconds: 0, pages: 0, docs: [] };
     rec.seconds += sec;
-    rec.pages += this.pagesSeen.size;
+    rec.pages = (rec.pages || 0) + newly;
     if (!rec.docs.includes(this.doc.id)) rec.docs.push(this.doc.id);
     this.pagesSeen.clear();
     await db.put('days', rec);
     const doc = await db.get('docs', this.doc.id);
-    if (doc) { doc.seconds = (doc.seconds || 0) + sec; await db.put('docs', doc); this.doc.seconds = doc.seconds; }
+    if (doc) {
+      doc.seconds = (doc.seconds || 0) + sec;
+      if (this.readPages) doc.readPages = [...this.readPages].sort((a, b) => a - b);
+      doc.lastReadAt = Date.now();
+      await db.put('docs', doc);
+      this.doc.seconds = doc.seconds;
+      this.doc.readPages = doc.readPages;
+    }
+    this.renderReadStat();
+  }
+
+  /** The page map in the side panel: every page as a small square, green when read. */
+  renderReadMap() {
+    const map = $('#pagemap', this.root);
+    if (!map || !this.view) return;
+    const label = this.doc.kind === 'pdf' ? 'Page' : 'Part';
+    map.innerHTML = Array.from({ length: this.view.n }, (_, i) => `<button class="pm${this.readPages.has(i + 1) ? ' read' : ''}${i + 1 === this.page ? ' cur' : ''}" data-page="${i + 1}" title="${label} ${i + 1}${this.readPages.has(i + 1) ? ' · read' : ''}">${this.view.n <= 400 ? i + 1 : ''}</button>`).join('');
+    for (const p of this.readPages) this.markRead(p, false);
+    this.renderReadStat();
+  }
+
+  markRead(p, updateMap = true) {
+    const el = this.view && this.view.pageEl(p);
+    if (el) el.classList.add('read');
+    if (updateMap) { const b = $(`#pagemap [data-page="${p}"]`, this.root); if (b) { b.classList.add('read'); b.title += ' · read'; } }
+  }
+
+  renderReadStat() {
+    const n = this.view ? this.view.n : 0;
+    const r = this.readPages ? this.readPages.size : 0;
+    const st = $('#readstat', this.root);
+    if (st) st.innerHTML = `<b>${r} / ${n}</b> ${this.doc.kind === 'pdf' ? 'pages' : 'parts'} read · ${fmtTime(this.doc.seconds || 0)} reading time<div class="bar"><i style="width:${n ? Math.round((r / n) * 100) : 0}%"></i></div>`;
+    const t = $('.rbar .rtime', this.root);
+    if (t) t.textContent = this.doc.seconds >= 60 ? ` · ${fmtTime(this.doc.seconds)} read · ${r}/${n} ${this.doc.kind === 'pdf' ? 'pages' : 'parts'}` : '';
   }
 
   async savePosition() {

@@ -4,7 +4,8 @@
 //   #/read/<docId>     the reader
 import { account } from './account.js';
 import { getSettings } from './db.js';
-import { renderHome, addFile } from './home.js';
+import { renderHome, addFile, syncLabel } from './home.js';
+import { startSync, onSync } from './sync.js';
 import { Reader } from './reader.js';
 import { toast } from './util.js';
 
@@ -36,6 +37,14 @@ async function start() {
   account.onChange(() => { if (!reader) route(); });
   window.addEventListener('hashchange', route);
   await route();
+
+  // Library copy in the reader's account: refresh the home screen when another device's changes arrive.
+  onSync((st, pulled) => {
+    const el = document.querySelector('[data-syncstate]');
+    if (el) el.textContent = syncLabel();
+    if (pulled && !reader && !document.querySelector('dialog[open]')) route();
+  });
+  startSync();
 
   // Files shared to the installed app (PWA share target / file handler) open straight in the reader.
   if ('launchQueue' in window) {

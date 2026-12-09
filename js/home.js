@@ -2,8 +2,11 @@
 import { account } from './account.js';
 import { db, getSettings, setSetting } from './db.js';
 import { openPdf, pdfInfo, coverImage, guessTitle } from './pdf.js';
-import { apa } from './related.js';
+import { apa, searchWorks, topicsFor, worksById } from './related.js';
 import { $, $$, esc, uid, toast, ago, minutes, download, today, I, wordCount, keysDialog } from './util.js';
+import { fmtTime } from './reader.js';
+import { langOptions, langName } from './langs.js';
+import { syncState, syncNow } from './sync.js';
 
 const TABS = [['library', 'Library'], ['vocab', 'Vocabulary'], ['list', 'Reading list'], ['progress', 'Progress']];
 const MAX_FILE = 200 * 1024 * 1024;
@@ -23,8 +26,8 @@ export async function renderHome(root, tab = 'library') {
         <button class="icon" data-themebtn title="Change theme" aria-label="Change theme">${I.sun}</button>
         <button class="icon" data-settings title="Settings" aria-label="Settings">${I.settings}</button>
         <div class="who">${signed
-          ? `<span class="ai-on" title="AI tools are on for your HaiEduTech account"><span class="dot" aria-hidden="true"></span>AI on</span><button class="btn small quiet" data-signout>Sign out</button>`
-          : `<button class="btn small primary" data-signin>${I.user} Sign in</button>`}</div>
+          ? `<span class="ai-on" title="Signed in: AI tools are on and your library is saved to your account"><span class="dot" aria-hidden="true"></span><span data-syncstate>${syncLabel()}</span></span><button class="btn small quiet" data-signout>Sign out</button>`
+          : `<button class="btn small primary" data-signinmenu>${I.user} Sign in</button>`}</div>
       </div>
     </header>
     <main class="home">
@@ -47,7 +50,7 @@ export async function renderHome(root, tab = 'library') {
           <button class="linklike" data-keys>Keyboard shortcuts</button>
         </nav>
       </div>
-      <p class="foot-note">© 2026 HaiEduTech · Helsinki, Finland. Your documents and notes stay in this browser.</p>
+      <p class="foot-note">© 2026 HaiEduTech · Helsinki, Finland. PDF files stay in this browser; sign in to keep notes and progress on every device.</p>
     </footer>
     <div class="dropzone-overlay" hidden><div>${I.upload}<b>Drop to add to your library</b><span>PDF or text files</span></div></div>
     <input type="file" id="file" accept="application/pdf,.pdf,.txt,text/plain" multiple hidden>`;
@@ -65,7 +68,7 @@ function hero(signed) {
     <div class="hero-copy">
       <span class="eyebrow">${I.sparkle} Research reading, made easier</span>
       <h1>Read research papers <em>with confidence.</em></h1>
-      <p class="lead">Open a PDF, highlight and take notes, translate hard passages into Vietnamese, get clear summaries and find related papers, all in one calm reading space.</p>
+      <p class="lead">Open a PDF, highlight and take notes, translate hard passages into Vietnamese or 35 other languages, get clear summaries and find related papers, all in one calm reading space.</p>
       <div class="cta">
         <button class="btn primary lg" data-pick>${I.upload} Open a PDF</button>
         <button class="btn lg" data-paste>${I.text} Paste text</button>
@@ -74,7 +77,7 @@ function hero(signed) {
       <ul class="trust">
         <li>${I.check} Free to read and take notes</li>
         <li>${I.check} Files stay on your device</li>
-        <li>${I.check} ${signed ? 'AI tools are on' : 'AI tools with your HaiEduTech account'}</li>
+        <li>${I.check} ${signed ? 'AI tools on · library saved to your account' : 'Sign in with Google or HaiEduTech to save your progress'}</li>
       </ul>
     </div>
     <div class="hero-art" aria-hidden="true">
@@ -102,7 +105,7 @@ function hero(signed) {
 
 function features() {
   const f = [
-    [I.translate, 'Vietnamese translation', 'Select a sentence or paragraph to get an accurate translation, a simpler English version and the key terms.'],
+    [I.translate, 'Translate into 36 languages', 'Select a sentence or paragraph to get an accurate translation into Vietnamese, Chinese, Japanese, Spanish and more, with a simpler English version and key terms.'],
     [I.sparkle, 'Clear summaries', 'Summarize a page, a chapter or the whole paper: aim, method, findings and limitations.'],
     [I.chat, 'Ask the document', 'Ask questions and get answers with page numbers and exact quotes you can check.'],
     [I.note, 'Highlights and notes', 'Four colours, notes on any passage, and a clean Markdown export for your writing.'],
@@ -124,11 +127,41 @@ async function counts(root) {
   set('list', list.length);
 }
 
+export function syncLabel() {
+  const st = syncState.status;
+  return st === 'syncing' ? 'Saving…' : st === 'ok' ? 'Saved to account' : st === 'error' ? 'Not saved: retrying' : 'Signed in';
+}
+
+/** Sign in: with Google (any Gmail account) or with a HaiEduTech email account. Both go through haiedutech.com. */
+export function signInDialog() {
+  if (document.querySelector('dialog.signin')) return;
+  const d = document.createElement('dialog');
+  d.className = 'signin';
+  d.innerHTML = `<div class="dlg">
+    <div class="signin-head"><img src="icons/logo-128.png" width="56" height="56" alt="HaiEduTech"><div><h3>Sign in to Reading Studio</h3>
+      <p class="muted tiny" style="margin:0">One account for all HaiEduTech sites: haiedutech.com, Reading Studio, Game Club, Code Lab and Cosmo's Space Trip.</p></div></div>
+    <button class="btn lg google" data-signin="google">${I.google} Continue with Google</button>
+    <button class="btn lg" data-signin>${I.user} HaiEduTech account (email)</button>
+    <ul class="trust" style="margin:4px 0 0"><li>${I.check} AI tools: translation, summaries, questions</li><li>${I.check} Notes, words, reading list and reading hours saved to your account</li><li>${I.check} Continue on any device</li></ul>
+    <p class="tiny muted" style="margin:0">PDF files stay on your device. <a href="privacy.html" target="_blank">Privacy</a></p>
+    <div class="row"><button class="btn quiet" data-close>Not now</button></div></div>`;
+  document.body.append(d);
+  d.addEventListener('close', () => d.remove());
+  d.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-signin]');
+    if (b) { account.signIn(b.dataset.signin || ''); return; }
+    if (e.target.closest('[data-close]') || e.target === d) d.close();
+  });
+  d.showModal();
+}
+
 let dragBound = false;
 function bindCommon(root, s) {
   root.onclick = async (e) => {
     const t = e.target;
-    if (t.closest('[data-signin]')) account.signIn();
+    const si = t.closest('[data-signin]');
+    if (si) account.signIn(si.dataset.signin || '');
+    else if (t.closest('[data-signinmenu]')) signInDialog();
     else if (t.closest('[data-signout]')) { await account.signOut(); toast('Signed out on this site'); renderHome(root, currentTab()); }
     else if (t.closest('[data-pick]') || t.closest('#drop')) $('#file', root).click();
     else if (t.closest('[data-paste]')) pasteDialog();
@@ -302,7 +335,8 @@ function settingsDialog(root) {
   getSettings().then((s) => {
     dialog(`<h3>Settings</h3>
       <label>Theme<select class="input" name="theme">${['light', 'sepia', 'dark'].map((t) => `<option ${t === s.theme ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
-      <label>AI answers in<select class="input" name="lang">${[['both', 'English and Vietnamese'], ['en', 'English'], ['vi', 'Vietnamese']].map(([v, l]) => `<option value="${v}" ${v === s.lang ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>Translate into (your language)<select class="input" name="target">${langOptions(s.target)}</select></label>
+      <label>AI answers in<select class="input" name="lang">${[['both', `English and ${langName(s.target)}`], ['en', 'English'], ['vi', `${langName(s.target)} only`]].map(([v, l]) => `<option value="${v}" ${v === s.lang ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label>My English level (for vocabulary)<select class="input" name="level">${['b1', 'b2', 'c1', 'c2'].map((l) => `<option value="${l}" ${l === s.level ? 'selected' : ''}>${l.toUpperCase()}</option>`).join('')}</select></label>
       <label>Daily reading goal (minutes)<input class="input" name="goal" type="number" min="5" max="300" value="${s.goal}"></label>
       <div class="card" style="box-shadow:none"><b>Backup</b><p class="muted tiny" style="margin:4px 0 8px">Notes, words, reading list and reading time are saved in this browser only. Download a backup to keep them safe or move them to another device (PDF files are not included).</p>
@@ -312,6 +346,7 @@ function settingsDialog(root) {
     async (f) => {
       await setSetting('theme', f.theme.value);
       await setSetting('lang', f.lang.value);
+      await setSetting('target', f.target.value);
       await setSetting('level', f.level.value);
       await setSetting('goal', Math.min(300, Math.max(5, parseInt(f.goal.value, 10) || 20)));
       document.documentElement.dataset.theme = f.theme.value;
@@ -359,7 +394,26 @@ async function restore(file, root, d) {
 
 // ------------------------------------------------------------------ Library
 /** How far into a PDF the reader has got: 0% on page 1, 100% on the last page. */
-const readPct = (d) => (d.kind !== 'pdf' ? 0 : d.pages <= 1 ? (d.openedAt ? 100 : 0) : Math.round((((d.maxPage || 1) - 1) / (d.pages - 1)) * 100));
+const readPct = (d) => {
+  if (d.readPages && d.readPages.length) return Math.round((d.readPages.length / Math.max(1, d.pages || 1)) * 100);
+  if (d.kind !== 'pdf') return 0;
+  return d.pages <= 1 ? (d.openedAt ? 100 : 0) : Math.round((((d.maxPage || 1) - 1) / (d.pages - 1)) * 100);
+};
+
+async function timeStrip() {
+  const byDay = await readingDays();
+  const sec = (d) => (byDay[d] || {}).seconds || 0;
+  let week = 0;
+  for (let i = 0; i < 7; i++) { const d = new Date(); d.setDate(d.getDate() - i); week += sec(today(d)); }
+  const total = Object.values(byDay).reduce((a, d) => a + d.seconds, 0);
+  const goal = (await getSettings()).goal;
+  const t = sec(today());
+  return `<a class="timestrip card" href="#/progress" title="See your reading progress">
+    <span>${I.clock}<b>${fmtTime(t)}</b> today <span class="goalbar"><i style="width:${Math.min(100, (t / (goal * 60)) * 100)}%"></i></span> goal ${goal} min</span>
+    <span><b>${fmtTime(week)}</b> this week</span>
+    <span><b>${fmtTime(total)}</b> in total</span>
+    <span class="grow"></span><span class="muted tiny">Progress →</span></a>`;
+}
 
 async function library(body) {
   const docs = (await db.all('docs')).sort((a, b) => (b.openedAt || b.addedAt) - (a.openedAt || a.addedAt));
@@ -377,6 +431,7 @@ async function library(body) {
         <p class="muted tiny">${last.kind === 'pdf' ? `Page ${last.lastPage || 1} of ${last.pages}` : 'Article'}${last.seconds ? ` · ${minutes(last.seconds)} read` : ''} · opened ${ago(last.openedAt)}</p>
         ${last.kind === 'pdf' ? `<div class="bar"><i style="width:${readPct(last)}%"></i></div>` : ''}</div>
       <span class="btn primary">${I.book} Continue</span></div>` : ''}
+    ${await timeStrip()}
     <div class="section-head"><h2>Your library</h2><span class="chip">${docs.length}</span><span class="grow"></span>
       <input class="input search" type="search" placeholder="Search title or author" data-libq aria-label="Search your library">
       <select class="input sel" data-sort aria-label="Sort">
@@ -385,7 +440,8 @@ async function library(body) {
         <option value="title" ${sortKey === 'title' ? 'selected' : ''}>Title A–Z</option>
         <option value="progress" ${sortKey === 'progress' ? 'selected' : ''}>Progress</option>
       </select></div>
-    <div class="grid" id="docs"></div>`;
+    <div class="grid" id="docs"></div>
+    <section class="suggest" id="suggest" hidden></section>`;
   let q = '';
   let sort = sortKey;
   const pctOf = readPct;
@@ -402,8 +458,8 @@ async function library(body) {
           <span class="kind">${d.kind === 'pdf' ? 'PDF' : 'Article'}</span></div>
         <div class="doc-body">
           <h3>${esc(d.title)}</h3>
-          <div class="meta">${d.author ? `<span>${esc(d.author.slice(0, 40))}</span>` : ''}<span>${d.kind === 'pdf' ? `${d.pages} pages` : 'Article'}</span>${d.seconds ? `<span>${minutes(d.seconds)}</span>` : ''}</div>
-          ${d.kind === 'pdf' ? `<div class="prog"><div class="bar" title="Read up to page ${d.maxPage || 1}"><i style="width:${pct}%"></i></div><span>${pct}%</span></div>` : `<div class="meta"><span>${d.openedAt ? `opened ${ago(d.openedAt)}` : 'new'}</span></div>`}
+          <div class="meta">${d.author ? `<span>${esc(d.author.slice(0, 40))}</span>` : ''}<span>${d.kind === 'pdf' ? `${d.pages} pages` : 'Article'}</span>${d.seconds ? `<span>${fmtTime(d.seconds)} read</span>` : ''}${isFinished(d) ? '<span class="chip ok">Finished</span>' : ''}</div>
+          <div class="prog"><div class="bar" title="${(d.readPages || []).length} of ${d.pages || 1} ${d.kind === 'pdf' ? 'pages' : 'parts'} read"><i style="width:${pct}%"></i></div><span>${pct}%</span></div>
           ${d.missing ? '<span class="chip warn">File missing: open the PDF again</span>' : ''}
         </div>
         <button class="icon menu" data-del="${d.id}" title="Remove from library" aria-label="Remove ${esc(d.title)}">${I.trash}</button>
@@ -411,6 +467,7 @@ async function library(body) {
     }).join('') || '<p class="muted">No documents match.</p>';
   };
   draw();
+  renderSuggestions($('#suggest', body), docs);
   $('[data-libq]', body).addEventListener('input', (e) => { q = e.target.value; draw(); });
   $('[data-sort]', body).addEventListener('change', (e) => { sort = e.target.value; try { localStorage.setItem('rs.sort', sort); } catch { /* private mode */ } draw(); });
   body.addEventListener('click', async (e) => {
@@ -571,40 +628,181 @@ async function readingList(body) {
 }
 
 // ------------------------------------------------------------------ Progress
+/** Reading time per calendar day, added up over all devices (other devices' days are stored as "day@device"). */
+export async function readingDays() {
+  const out = {};
+  for (const d of await db.all('days')) {
+    const day = String(d.day).slice(0, 10);
+    const o = out[day] || (out[day] = { seconds: 0, pages: 0 });
+    o.seconds += d.seconds || 0;
+    o.pages += d.pages || 0;
+  }
+  return out;
+}
+
 async function progress(body, s) {
-  const days = await db.all('days');
-  const byDay = Object.fromEntries(days.map((d) => [d.day, d]));
+  const byDay = await readingDays();
+  const sec = (d) => (byDay[d] || {}).seconds || 0;
   const last = [];
   for (let i = 13; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); last.push(today(d)); }
   let streak = 0;
-  for (let i = 0; ; i++) {
+  for (let i = 0; i < 3650; i++) {
     const d = new Date(); d.setDate(d.getDate() - i);
-    const rec = byDay[today(d)];
-    if (rec && rec.seconds >= 60) streak++;
+    if (sec(today(d)) >= 60) streak++;
     else if (i === 0) continue; // today not started yet does not break the streak
     else break;
-    if (i > 3650) break;
   }
-  const todaySec = (byDay[today()] || {}).seconds || 0;
-  const week = last.slice(-7).reduce((a, d) => a + ((byDay[d] || {}).seconds || 0), 0);
-  const total = days.reduce((a, d) => a + d.seconds, 0);
+  const todaySec = sec(today());
+  const week = last.slice(-7).reduce((a, d) => a + sec(d), 0);
+  const month = (() => { let t = 0; for (let i = 0; i < 30; i++) { const d = new Date(); d.setDate(d.getDate() - i); t += sec(today(d)); } return t; })();
+  const total = Object.values(byDay).reduce((a, d) => a + d.seconds, 0);
   const [docs, words, notes] = await Promise.all([db.all('docs'), db.all('vocab'), db.all('notes')]);
-  const max = Math.max(s.goal * 60, ...last.map((d) => (byDay[d] || {}).seconds || 0));
+  const pagesRead = docs.reduce((a, d) => a + ((d.readPages || []).length), 0);
+  const finished = docs.filter((d) => isFinished(d)).length;
+  const max = Math.max(s.goal * 60, ...last.map(sec));
+  const hrs = (x) => (x / 3600).toFixed(x >= 36000 ? 0 : 1);
+  // 12-week calendar (Monday first), darker = more reading.
+  const start = new Date(); start.setDate(start.getDate() - 83 - ((start.getDay() + 6) % 7));
+  const cells = [];
+  for (let i = 0; i < 84 + ((new Date().getDay() + 6) % 7) + 1 && cells.length < 91; i++) {
+    const d = new Date(start); d.setDate(start.getDate() + i);
+    if (d > new Date()) break;
+    const v = sec(today(d));
+    const lvl = v <= 0 ? 0 : v < 600 ? 1 : v < 1800 ? 2 : v < 3600 ? 3 : 4;
+    cells.push(`<i class="l${lvl}" title="${today(d)}: ${fmtTime(v)}"></i>`);
+  }
+  const topDocs = docs.filter((d) => d.seconds > 0).sort((a, b) => b.seconds - a.seconds).slice(0, 10);
   body.innerHTML = `
     <div class="stats">
-      <div class="card stat"><b>${Math.round(todaySec / 60)} / ${s.goal} min</b><span>Today · goal ${s.goal} min</span><div class="bar" style="margin-top:8px"><i style="width:${Math.min(100, (todaySec / (s.goal * 60)) * 100)}%"></i></div></div>
+      <div class="card stat"><b>${fmtTime(todaySec)}</b><span>Today · goal ${s.goal} min</span><div class="bar" style="margin-top:8px"><i style="width:${Math.min(100, (todaySec / (s.goal * 60)) * 100)}%"></i></div></div>
       <div class="card stat"><b>${streak} ${streak === 1 ? 'day' : 'days'}</b><span>Reading streak</span></div>
-      <div class="card stat"><b>${minutes(week)}</b><span>This week</span></div>
-      <div class="card stat"><b>${minutes(total)}</b><span>All time</span></div>
-      <div class="card stat"><b>${docs.length}</b><span>Documents</span></div>
-      <div class="card stat"><b>${notes.length}</b><span>Highlights and notes</span></div>
-      <div class="card stat"><b>${words.length}</b><span>Words saved</span></div>
+      <div class="card stat"><b>${hrs(week)} h</b><span>This week</span></div>
+      <div class="card stat"><b>${hrs(month)} h</b><span>Last 30 days</span></div>
+      <div class="card stat"><b>${hrs(total)} h</b><span>Total reading hours</span></div>
+      <div class="card stat"><b>${pagesRead}</b><span>Pages read</span></div>
+      <div class="card stat"><b>${finished} / ${docs.length}</b><span>Documents finished</span></div>
+      <div class="card stat"><b>${notes.length} · ${words.length}</b><span>Notes · words saved</span></div>
     </div>
-    <div class="card"><div class="section-head"><h2>Last 14 days</h2><span class="muted tiny">minutes of active reading</span></div>
-      <div class="chart" role="img" aria-label="Minutes read on each of the last 14 days">${last.map((d) => {
-        const sec = (byDay[d] || {}).seconds || 0;
-        return `<div class="col ${sec >= s.goal * 60 ? 'goal' : ''}" title="${d}: ${Math.round(sec / 60)} min"><i style="height:${Math.max(1, (sec / max) * 100)}%"></i><span>${d.slice(8)}</span></div>`;
-      }).join('')}</div>
-      <p class="tiny muted">Time counts only while you are actively reading (scrolling, selecting or using the tools). Green days reached the goal.</p>
+    <div class="two">
+      <div class="card"><div class="section-head"><h2>Last 14 days</h2><span class="muted tiny">minutes of active reading</span></div>
+        <div class="chart" role="img" aria-label="Minutes read on each of the last 14 days">${last.map((d) => {
+          const v = sec(d);
+          return `<div class="col ${v >= s.goal * 60 ? 'goal' : ''}" title="${d}: ${fmtTime(v)}"><i style="height:${Math.max(1, (v / max) * 100)}%"></i><span>${d.slice(8)}</span></div>`;
+        }).join('')}</div>
+        <p class="tiny muted">Time counts only while you actively read (scrolling, selecting or using the tools). Green days reached your goal.</p>
+      </div>
+      <div class="card"><div class="section-head"><h2>12 weeks</h2><span class="muted tiny">each square is a day</span></div>
+        <div class="heat" role="img" aria-label="Reading time per day for the last 12 weeks">${cells.join('')}</div>
+        <div class="heat-key tiny muted">Less <i class="l0"></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i> More</div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:16px"><div class="section-head"><h2>Time per document</h2></div>
+      ${topDocs.length ? `<table class="doctime"><thead><tr><th>Document</th><th>Reading time</th><th>Read</th><th>Last read</th></tr></thead><tbody>${topDocs.map((d) => `
+        <tr data-open="${d.id}"><td><b>${esc(d.title)}</b>${isFinished(d) ? ' <span class="chip ok">Finished</span>' : ''}</td><td>${fmtTime(d.seconds)}</td>
+        <td>${d.kind === 'pdf' ? `${(d.readPages || []).length} / ${d.pages} pages` : `${(d.readPages || []).length} parts`}</td><td>${ago(d.lastReadAt || d.openedAt)}</td></tr>`).join('')}</tbody></table>`
+        : '<p class="muted">Open a document and start reading: your reading time appears here.</p>'}
     </div>`;
+  body.onclick = (e) => { const r = e.target.closest('[data-open]'); if (r) location.hash = `#/read/${r.dataset.open}`; };
+}
+
+/** A document counts as finished when at least 90% of its pages (or parts) were read. */
+export const isFinished = (d) => {
+  const n = d.pages || 0;
+  return n > 0 && (d.readPages || []).length >= Math.max(1, Math.ceil(n * 0.9));
+};
+
+// ------------------------------------------------------------------ Suggested reading
+/**
+ * Topics and papers suggested from what the reader has opened recently (OpenAlex topics of the closest matching
+ * works, and the works OpenAlex lists as related). Kept for a day per set of documents, so it costs nothing to show.
+ */
+async function suggestionsFor(docs) {
+  const recent = docs.filter((d) => d.openedAt).sort((a, b) => b.openedAt - a.openedAt).slice(0, 4);
+  if (!recent.length) return null;
+  const sig = `${today()}|${recent.map((d) => d.id).join(',')}`;
+  const cached = await db.get('kv', 'suggest').catch(() => null);
+  if (cached && cached.sig === sig) return cached;
+  const counts = new Map();
+  const related = [];
+  for (const d of recent) {
+    try {
+      const r = await topicsFor(d.title);
+      for (const t of r.topics) {
+        const c = counts.get(t.id) || { ...t, score: 0 };
+        c.score += t.weight;
+        counts.set(t.id, c);
+      }
+      related.push(...r.related.slice(0, 4));
+    } catch { /* offline or rate limited */ }
+  }
+  const topics = [...counts.values()].sort((a, b) => b.score - a.score).slice(0, 8);
+  const titles = new Set(docs.map((d) => d.title.toLowerCase()));
+  let papers = [];
+  try { papers = (await worksById(related)).filter((p) => !titles.has(p.title.toLowerCase())).slice(0, 6); } catch { /* ignore */ }
+  if (papers.length < 3 && topics[0]) {
+    try { papers = papers.concat((await searchWorks('', { filter: `topics.id:${topics[0].id}`, sort: 'cited', perPage: 6 })).papers).slice(0, 6); } catch { /* ignore */ }
+  }
+  const seen = new Set();
+  papers = papers.filter((p) => !seen.has(p.id) && seen.add(p.id));
+  const out = { sig, topics, papers, basis: recent.map((d) => d.title).slice(0, 2) };
+  if (topics.length || papers.length) await db.put('kv', out, 'suggest');
+  return out;
+}
+
+function paperCard(p, saved) {
+  return `<div class="card paper sp">
+    <h4>${esc(p.title)}</h4>
+    <div class="m">${esc(p.authors.slice(0, 3).join(', '))}${p.authors.length > 3 || p.moreAuthors ? ' et al.' : ''}${p.year ? ` · ${p.year}` : ''}${p.venue ? ` · ${esc(p.venue)}` : ''} · cited ${p.cited}</div>
+    ${p.abstract ? `<p>${esc(p.abstract)}</p>` : ''}
+    <div class="acts">
+      ${p.pdf ? `<button class="btn small primary" data-sread="${esc(p.id)}">${I.book} Read here</button>` : ''}
+      ${p.url ? `<a class="btn small quiet" href="${esc(p.url)}" target="_blank" rel="noopener">${I.external} Open</a>` : ''}
+      <button class="btn small" data-ssave="${esc(p.id)}" ${saved.has(p.id) ? 'disabled' : ''}>${saved.has(p.id) ? `${I.check} In reading list` : `${I.plus} Reading list`}</button>
+    </div></div>`;
+}
+
+async function renderSuggestions(box, docs) {
+  if (!box || !navigator.onLine) return;
+  let data;
+  try { data = await suggestionsFor(docs); } catch { return; }
+  if (!data || (!data.topics.length && !data.papers.length) || !box.isConnected) return;
+  const saved = new Set((await db.all('list')).map((x) => x.id));
+  let shown = data.papers;
+  const draw = (label) => {
+    box.hidden = false;
+    box.innerHTML = `
+      <div class="section-head"><h2>Suggested for you</h2><span class="muted tiny">based on ${data.basis.map((t) => `“${esc(t.slice(0, 50))}”`).join(' and ')}</span></div>
+      ${data.topics.length ? `<div class="topics"><span class="muted tiny">Topics to explore</span>${data.topics.map((t) => `<button class="topic" data-topic="${esc(t.id)}" title="${esc(t.field)}">${esc(t.name)}</button>`).join('')}</div>` : ''}
+      ${label ? `<p class="tiny muted">${label}</p>` : ''}
+      <div class="sgrid">${shown.map((p) => paperCard(p, saved)).join('') || '<p class="muted">No papers found for this topic.</p>'}</div>
+      <p class="tiny muted">From OpenAlex, an open index of scholarly works. Check each paper before you cite it.</p>`;
+  };
+  draw('');
+  box.onclick = async (e) => {
+    const t = e.target.closest('[data-topic]');
+    if (t) {
+      $$('.topic', box).forEach((b) => b.classList.toggle('on', b === t));
+      const topic = data.topics.find((x) => x.id === t.dataset.topic);
+      try {
+        shown = (await searchWorks('', { filter: `topics.id:${topic.id}`, sort: 'cited', perPage: 6, oaOnly: false })).papers;
+        draw(`Most cited papers on <b>${esc(topic.name)}</b>`);
+        $$('.topic', box).forEach((b) => b.classList.toggle('on', b.dataset.topic === topic.id));
+      } catch { toast('Could not load papers. Check your connection.'); }
+      return;
+    }
+    const sv = e.target.closest('[data-ssave]');
+    if (sv) {
+      const p = shown.find((x) => x.id === sv.dataset.ssave);
+      await db.put('list', { ...p, status: 'to-read', at: Date.now(), fromDoc: 'Suggested for you' });
+      saved.add(p.id);
+      sv.disabled = true; sv.innerHTML = `${I.check} In reading list`;
+      return;
+    }
+    const rd = e.target.closest('[data-sread]');
+    if (rd) {
+      const p = shown.find((x) => x.id === rd.dataset.sread);
+      const id = await addFromUrl(p.pdf, p.title);
+      if (id) location.hash = `#/read/${id}`;
+    }
+  };
 }

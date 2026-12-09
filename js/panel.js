@@ -5,6 +5,7 @@ import { account } from './account.js';
 import { db, getSettings, setSetting } from './db.js';
 import { searchWorks, apa } from './related.js';
 import { $, $$, esc, uid, toast, paras, debounce, download, fileSafe, I, today } from './util.js';
+import { langName, langShort, langOptions, dirAttr } from './langs.js';
 
 const TABS = [
   ['assistant', 'Assistant', I.sparkle],
@@ -12,7 +13,7 @@ const TABS = [
   ['learn', 'Learn', I.word],
   ['related', 'Related', I.globe],
 ];
-const LANG_LABEL = { en: 'EN', vi: 'VI', both: 'EN + VI' };
+const langLabels = (target) => ({ en: 'EN', vi: langShort(target), both: `EN + ${langShort(target)}` });
 
 const list = (items) => (items && items.length ? `<ul>${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '');
 const termsHtml = (terms) => (terms && terms.length
@@ -78,7 +79,8 @@ export class Panel {
 
   signinBox() {
     if (account.signedIn()) return '';
-    return `<div class="signin-box"><p><b>Sign in to use the AI tools.</b> Your HaiEduTech account works here. Reading, highlights and notes work without an account; quick Vietnamese translation and the English dictionary also work without signing in.</p>
+    return `<div class="signin-box"><p><b>Sign in to use the AI tools.</b> Your HaiEduTech account works here. Reading, highlights and notes work without an account; quick translation and the English dictionary also work without signing in.</p>
+      <div class="qa"><button class="btn primary small" data-signin="google">${I.google} Continue with Google</button><button class="btn small" data-signin>HaiEduTech account</button></div>
       <button class="btn primary small" data-signin>Sign in with HaiEduTech</button></div>`;
   }
 
@@ -105,10 +107,14 @@ export class Panel {
       </form>
       <div class="toolbar" style="margin:0">
         <span class="muted tiny">Answer in</span>
-        <div class="seg" role="group" aria-label="Answer language">${Object.entries(LANG_LABEL).map(([k, v]) => `<button data-lang="${k}" class="${s.lang === k ? 'on' : ''}">${v}</button>`).join('')}</div>
+        <div class="seg" role="group" aria-label="Answer language">${Object.entries(langLabels(s.target)).map(([k, v]) => `<button data-lang="${k}" class="${s.lang === k ? 'on' : ''}">${v}</button>`).join('')}</div>
+      </div>
+      <div class="toolbar" style="margin:0">
+        <label class="muted tiny" for="target-lang">Translate into</label>
+        <select class="input sel-lang" id="target-lang" data-target aria-label="Translate into">${langOptions(s.target)}</select>
         ${usage.remaining !== null ? `<span class="chip" title="AI requests left today">${usage.remaining} left today</span>` : ''}
       </div>
-      <div id="feed">${this.feed.length ? '' : `<p class="muted tiny">Select text in the document to translate it into Vietnamese, explain it or ask about it. Shortcuts: <span class="kbd">T</span> translate, <span class="kbd">H</span> highlight, <span class="kbd">N</span> note.</p>`}</div>`;
+      <div id="feed">${this.feed.length ? '' : `<p class="muted tiny">Select text in the document to translate it into ${esc(langName(s.target))}, explain it or ask about it. Shortcuts: <span class="kbd">T</span> translate, <span class="kbd">H</span> highlight, <span class="kbd">N</span> note.</p>`}</div>`;
     const feed = $('#feed', this.body);
     this.feed.forEach((card) => feed.append(card));
     this.foot.hidden = false;
@@ -164,13 +170,14 @@ export class Panel {
 
   async translate(sel) {
     if (sel.text.length > 4000) { toast('Select less text to translate (up to about one page).'); return; }
-    const rc = this.card('Vietnamese', sel.text);
+    const target = this.s.target || 'vi';
+    const rc = this.card(langName(target), sel.text);
     const run = async () => {
       rc.innerHTML = '<div class="loading"><div class="spin"></div>Translating…</div>';
       if (!account.signedIn()) {
         try {
-          const t = await freeTranslate(sel.text);
-          rc.innerHTML = `<div class="vi">${paras(t)}</div><p class="tiny muted">Quick machine translation (MyMemory). Sign in for an accurate academic translation with key terms.</p>
+          const t = await freeTranslate(sel.text, target);
+          rc.innerHTML = `<div class="vi"${dirAttr(target)}>${paras(t)}</div><p class="tiny muted">Quick machine translation (MyMemory). Sign in for an accurate academic translation with key terms.</p>
             <div class="acts"><button class="btn small" data-savetr>${I.note} Save to notes</button><button class="btn small primary" data-signin>Sign in for AI</button></div>`;
           this.bindSave(rc, sel, t);
         } catch (e) { this.fail(rc, e, run); }
@@ -179,7 +186,7 @@ export class Panel {
       try {
         const context = await this.r.around(sel.page, sel.text);
         const r = await ai('translate', { text: sel.text, context, title: this.r.doc.title });
-        rc.innerHTML = `<div class="vi">${paras(r.translation)}</div>
+        rc.innerHTML = `<div class="vi"${dirAttr(target)}>${paras(r.translation)}</div>
           ${r.simple_en ? `<h5>In simpler English</h5><p>${esc(r.simple_en)}</p>` : ''}
           ${termsHtml(r.terms)}
           <div class="acts"><button class="btn small" data-savetr>${I.note} Save to notes</button>${(r.terms || []).length ? `<button class="btn small" data-saveterms>${I.plus} Save terms as words</button>` : ''}</div>`;
@@ -447,7 +454,7 @@ export class Panel {
         <div class="note ${n.kind === 'note' ? 'free' : n.color}${n.id === focusId ? ' active' : ''}" data-nid="${n.id}">
           <div class="nh"><button class="btn small quiet" data-goto-note title="Go to this place">${pg} ${n.page}</button><span class="grow"></span>
             ${n.kind === 'highlight' ? `<select data-color aria-label="Colour" class="btn small quiet">${['yellow', 'green', 'blue', 'pink'].map((c) => `<option ${c === n.color ? 'selected' : ''}>${c}</option>`).join('')}</select>
-            <button class="icon" data-trnote title="Translate into Vietnamese" aria-label="Translate">${I.translate}</button>` : ''}
+            <button class="icon" data-trnote title="Translate" aria-label="Translate">${I.translate}</button>` : ''}
             <button class="icon" data-delnote title="Delete" aria-label="Delete">${I.trash}</button></div>
           ${n.text ? `<q data-goto-note>${esc(n.text.length > 600 ? `${n.text.slice(0, 600)}…` : n.text)}</q>` : ''}
           <textarea rows="${n.note ? Math.min(8, n.note.split('\n').length + 1) : 1}" placeholder="Add a note…" data-notetext aria-label="Note">${esc(n.note || '')}</textarea>
@@ -483,7 +490,7 @@ export class Panel {
         if (n.text) lines.push(`- **${pg} ${n.page}** (${n.kind === 'note' ? 'note' : n.color}): "${n.text.replace(/\s+/g, ' ')}"`);
         else lines.push(`- **${pg} ${n.page}** (note)`);
         if (n.note) lines.push(...n.note.split('\n').map((l, i) => (i === 0 ? `  - Note: ${l}` : `    ${l}`)));
-        if (n.tr) lines.push(`  - Tiếng Việt: ${n.tr.replace(/\s+/g, ' ')}`);
+        if (n.tr) lines.push(`  - ${langName(this.s.target)}: ${n.tr.replace(/\s+/g, ' ')}`);
         return lines.join('\n');
       }),
     ].join('\n');
@@ -707,7 +714,8 @@ export class Panel {
     const tab = t.closest('[data-tab]');
     if (tab) { this.show(tab.dataset.tab); return; }
     if (t.closest('[data-close]')) { this.r.togglePanel(false); return; }
-    if (t.closest('[data-signin]')) { account.signIn(); return; }
+    const si = t.closest('[data-signin]');
+    if (si) { account.signIn(si.dataset.signin || ''); return; }
     const d = t.closest('[data-dismiss]');
     if (d) { const card = d.closest('.res'); this.feed = this.feed.filter((c) => c !== card); card.remove(); return; }
     const sum = t.closest('[data-sum]');
@@ -770,6 +778,7 @@ export class Panel {
 
   input(e) {
     const t = e.target;
+    if (t.matches('[data-target]')) { setSetting('target', t.value).then((s) => { this.s = s; this.renderAssistant(); this.r.updateSelbarLabel && this.r.updateSelbarLabel(); }); return; }
     if (t.matches('[data-notetext]')) {
       const id = t.closest('[data-nid]').dataset.nid;
       t.rows = Math.min(8, t.value.split('\n').length + 1);

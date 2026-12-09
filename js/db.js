@@ -50,19 +50,38 @@ async function run(store, mode, fn) {
   });
 }
 
+// Stores that are copied to the reader's HaiEduTech account (see sync.js). Every change stamps _mt (modified time)
+// and every deletion leaves a tombstone, so the next sync knows what to send.
+export const SYNCED = ['docs', 'notes', 'vocab', 'list', 'days'];
+const changeListeners = [];
+export const onLocalChange = (f) => changeListeners.push(f);
+const changed = () => changeListeners.forEach((f) => { try { f(); } catch { /* ignore */ } });
+
 export const db = {
   get: (store, key) => run(store, 'readonly', (s) => s.get(key)),
-  put: (store, value, key) => run(store, 'readwrite', (s) => (key === undefined ? s.put(value) : s.put(value, key))),
-  del: (store, key) => run(store, 'readwrite', (s) => s.delete(key)),
+  /** Save a record. In synced stores it is stamped with _mt; { raw: true } keeps the record as given (used by sync). */
+  async put(store, value, key, opts = {}) {
+    if (SYNCED.includes(store) && !opts.raw && value && typeof value === 'object') value = { ...value, _mt: Date.now() };
+    const out = await run(store, 'readwrite', (s) => (key === undefined ? s.put(value) : s.put(value, key)));
+    if (SYNCED.includes(store) && !opts.raw) changed();
+    return out;
+  },
+  async del(store, key, opts = {}) {
+    await run(store, 'readwrite', (s) => s.delete(key));
+    if (SYNCED.includes(store) && !opts.raw) {
+      const tomb = (await this.get('kv', 'tombstones').catch(() => null)) || [];
+      tomb.push({ store, key: String(key), at: Date.now() });
+      await run('kv', 'readwrite', (s) => s.put(tomb.slice(-2000), 'tombstones'));
+      changed();
+    }
+  },
   all: (store) => run(store, 'readonly', (s) => s.getAll()),
   keys: (store) => run(store, 'readonly', (s) => s.getAllKeys()),
   byDoc: (store, docId) => run(store, 'readonly', (s) => s.index('docId').getAll(docId)),
   clear: (store) => run(store, 'readwrite', (s) => s.clear()),
+  /** Remove a document with its highlights and notes. Saved words stay in the vocabulary. */
   async delDoc(docId) {
-    for (const store of ['notes', 'vocab']) {
-      const rows = await this.byDoc(store, docId);
-      await run(store, 'readwrite', (s) => { rows.forEach((r) => s.delete(r.id)); });
-    }
+    for (const n of await this.byDoc('notes', docId)) await this.del('notes', n.id);
     await this.del('files', docId);
     await this.del('texts', docId);
     await this.del('docs', docId);
@@ -74,7 +93,7 @@ export const db = {
 };
 
 // Settings with defaults; kept in memory after the first read.
-const DEFAULTS = { theme: 'light', lang: 'both', level: 'b2', goal: 20, articleSize: 19, panel: 'assistant' };
+const DEFAULTS = { theme: 'light', lang: 'both', target: 'vi', level: 'b2', goal: 20, articleSize: 19, panel: 'assistant' };
 let settings = null;
 export async function getSettings() {
   if (!settings) settings = { ...DEFAULTS, ...((await db.get('kv', 'settings').catch(() => null)) || {}) };

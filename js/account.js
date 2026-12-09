@@ -77,12 +77,14 @@ async function accessToken() {
   return s.access;
 }
 
-function goToHub(silent) {
+function goToHub(silent, provider = '') {
   const state = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
   // Remember where the reader was (for example an open document) so the hub can bring them back there.
   tab.set(SSO_KEY, JSON.stringify({ state, silent: !!silent, back: location.hash }));
   const q = new URLSearchParams({ return: location.origin + location.pathname, state });
   if (silent) q.set('silent', '1');
+  // "Continue with Google": the hub starts Google sign-in straight away (Gmail or any Google account).
+  if (provider === 'google') q.set('provider', 'google');
   location.assign(`${HUB}?${q}`);
 }
 
@@ -108,7 +110,8 @@ export const account = {
   signedIn: () => !!load(),
   userId: () => (load() || {}).userId || '',
   accessToken,
-  signIn() { store.set(OFF_KEY, null); goToHub(false); },
+  /** Sign in through haiedutech.com; provider 'google' goes straight to Google. */
+  signIn(provider = '') { store.set(OFF_KEY, null); goToHub(false, provider); },
   async signOut() {
     const s = load();
     if (s) { try { await auth('logout', {}, s.access); } catch { /* offline */ } }

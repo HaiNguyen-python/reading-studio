@@ -3,7 +3,7 @@
 // Without an account, two free services still work: MyMemory for short translations and
 // dictionaryapi.dev for English word definitions.
 import { account, DB } from './account.js';
-import { db } from './db.js';
+import { db, getSettings } from './db.js';
 import { hash } from './util.js';
 
 const FN = `${DB.url}/functions/v1/reading-ai`;
@@ -32,7 +32,8 @@ export const aiMessage = (e) => MESSAGES[(e && e.code) || ''] || MESSAGES.model;
 export const usage = { remaining: null, limit: null };
 
 export async function ai(action, payload, { cache = true } = {}) {
-  const body = { action, ...payload };
+  // The reader's language for translations ("vi" fields) travels with every request (and so is part of the cache key).
+  const body = { action, target: (await getSettings()).target || 'vi', ...payload };
   const key = cache ? await hash(JSON.stringify(body)) : null;
   if (key) {
     const hit = await db.get('cache', key).catch(() => null);
@@ -63,7 +64,9 @@ export async function ai(action, payload, { cache = true } = {}) {
 }
 
 /** Free machine translation (MyMemory) for readers who are not signed in. About 500 characters per piece. */
-export async function freeTranslate(text) {
+export async function freeTranslate(text, target) {
+  const to = target || (await getSettings()).target || 'vi';
+  if (to === 'en') throw new AiError('signin');
   const pieces = [];
   let rest = text.trim().slice(0, 1500);
   while (rest) {
@@ -74,7 +77,7 @@ export async function freeTranslate(text) {
   }
   const out = [];
   for (const p of pieces) {
-    const r = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(p)}&langpair=en|vi&de=contact@haiedutech.com`);
+    const r = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(p)}&langpair=en|${encodeURIComponent(to)}&de=contact@haiedutech.com`);
     if (!r.ok) throw new AiError('network');
     const j = await r.json();
     const t = j && j.responseData && j.responseData.translatedText;

@@ -36,19 +36,20 @@ export function toPaper(w) {
  * Search works. sort: 'relevance' | 'cited' | 'new'. oaOnly keeps works with a free full text.
  * Returns { total, papers }.
  */
-export async function searchWorks(query, { sort = 'relevance', oaOnly = false, perPage = 10, fromYear = 0 } = {}) {
+export async function searchWorks(query, { sort = 'relevance', oaOnly = false, perPage = 10, fromYear = 0, filter = '' } = {}) {
   const q = String(query || '').trim().slice(0, 200);
-  if (!q) return { total: 0, papers: [] };
+  if (!q && !filter) return { total: 0, papers: [] };
   const filters = ['type:article|review|book-chapter|book|preprint|dissertation'];
   if (oaOnly) filters.push('is_oa:true');
   if (fromYear) filters.push(`from_publication_date:${fromYear}-01-01`);
+  if (filter) filters.push(filter);
   const params = new URLSearchParams({
-    search: q,
     'per-page': String(perPage),
     filter: filters.join(','),
     select: 'id,doi,display_name,publication_year,authorships,primary_location,best_oa_location,open_access,cited_by_count,type,abstract_inverted_index',
     mailto: MAILTO,
   });
+  if (q) params.set('search', q);
   if (sort === 'cited') params.set('sort', 'cited_by_count:desc');
   if (sort === 'new') params.set('sort', 'publication_date:desc');
   const r = await fetch(`${API}?${params}`);
@@ -70,4 +71,31 @@ export function apa(p) {
   const venue = p.venue ? ` ${p.venue}.` : '';
   const link = p.doi ? ` https://doi.org/${p.doi}` : p.url ? ` ${p.url}` : '';
   return `${who} ${year} ${p.title}.${venue}${link}`.replace(/\s+/g, ' ').trim();
+}
+
+/** Topics and works OpenAlex links to a title: { topics: [{ id, name, field }], related: [W ids] }. */
+export async function topicsFor(title) {
+  const q = String(title || '').replace(/\.(pdf|txt)$/i, '').trim().slice(0, 200);
+  if (q.length < 8) return { topics: [], related: [] };
+  const params = new URLSearchParams({ search: q, 'per-page': '2', select: 'id,display_name,primary_topic,topics,related_works', mailto: MAILTO });
+  const r = await fetch(`${API}?${params}`);
+  if (!r.ok) throw new Error(`openalex ${r.status}`);
+  const j = await r.json();
+  const topics = [];
+  const related = [];
+  for (const w of j.results || []) {
+    for (const [i, t] of (w.topics || []).slice(0, 3).entries()) {
+      if (t && t.id) topics.push({ id: t.id.replace('https://openalex.org/', ''), name: t.display_name, field: (t.field && t.field.display_name) || '', weight: i === 0 ? 2 : 1 });
+    }
+    related.push(...(w.related_works || []).slice(0, 5).map((x) => x.replace('https://openalex.org/', '')));
+  }
+  return { topics, related };
+}
+
+/** Works by OpenAlex id (W...), up to 25. */
+export async function worksById(ids) {
+  const list = [...new Set(ids)].filter((x) => /^W\d+$/.test(x)).slice(0, 25);
+  if (!list.length) return [];
+  const res = await searchWorks('', { filter: `openalex:${list.join('|')}`, perPage: list.length });
+  return res.papers;
 }
