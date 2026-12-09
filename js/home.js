@@ -9,6 +9,9 @@ import { langOptions, langName } from './langs.js';
 import { syncState, syncNow } from './sync.js';
 
 const TABS = [['library', 'Library'], ['vocab', 'Vocabulary'], ['list', 'Reading list'], ['progress', 'Progress']];
+// The HaiEduTech bookstore (books with audio for English, exams and research skills), opened in a new tab.
+const BOOKSTORE = 'https://bookstore.haiedutech.com/?utm_source=reading-studio&utm_medium=navbar';
+const storeLink = (cls = '') => `<a class="store-link ${cls}" href="${BOOKSTORE}" target="_blank" rel="noopener" title="Books from the HaiEduTech bookstore (opens in a new tab)">${I.book}<span>Bookstore</span></a>`;
 const MAX_FILE = 200 * 1024 * 1024;
 
 export async function renderHome(root, tab = 'library') {
@@ -21,8 +24,9 @@ export async function renderHome(root, tab = 'library') {
           <img class="brand-logo" src="icons/logo-64.png" width="40" height="40" alt="HaiEduTech">
           <span><b>Reading Studio</b><small>by HaiEduTech</small></span>
         </a>
-        <nav class="topnav" aria-label="Sections">${TABS.map(([id, label]) => `<a class="${id === tab ? 'on' : ''}" href="#/${id === 'library' ? '' : id}">${label}<span class="count" data-count="${id}"></span></a>`).join('')}</nav>
+        <nav class="topnav" aria-label="Sections">${TABS.map(([id, label]) => `<a class="${id === tab ? 'on' : ''}" href="#/${id === 'library' ? '' : id}">${label}<span class="count" data-count="${id}"></span></a>`).join('')}${storeLink()}</nav>
         <span class="grow"></span>
+        <a class="icon store-icon" href="${BOOKSTORE}" target="_blank" rel="noopener" title="HaiEduTech bookstore" aria-label="HaiEduTech bookstore (opens in a new tab)">${I.book}</a>
         <button class="icon" data-themebtn title="Change theme" aria-label="Change theme">${I.sun}</button>
         <button class="icon" data-settings title="Settings" aria-label="Settings">${I.settings}</button>
         <div class="who">${signed
@@ -32,7 +36,7 @@ export async function renderHome(root, tab = 'library') {
     </header>
     <main class="home">
       ${tab === 'library' ? hero(signed) : ''}
-      <nav class="tabs mobile-tabs" role="tablist">${TABS.map(([id, label]) => `<a class="tab ${id === tab ? 'on' : ''}" role="tab" href="#/${id === 'library' ? '' : id}">${label}<span class="count" data-count="${id}"></span></a>`).join('')}</nav>
+      <nav class="tabs mobile-tabs" role="tablist">${TABS.map(([id, label]) => `<a class="tab ${id === tab ? 'on' : ''}" role="tab" href="#/${id === 'library' ? '' : id}">${label}<span class="count" data-count="${id}"></span></a>`).join('')}${storeLink('tab')}</nav>
       <section id="tabbody" class="tabbody"></section>
       ${tab === 'library' ? features() : ''}
     </main>
