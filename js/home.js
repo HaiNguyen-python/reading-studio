@@ -3,7 +3,7 @@ import { account } from './account.js';
 import { db, getSettings, setSetting } from './db.js';
 import { openPdf, pdfInfo, coverImage, guessTitle } from './pdf.js';
 import { apa } from './related.js';
-import { $, $$, esc, uid, toast, ago, minutes, download, today, I, wordCount } from './util.js';
+import { $, $$, esc, uid, toast, ago, minutes, download, today, I, wordCount, keysDialog } from './util.js';
 
 const TABS = [['library', 'Library'], ['vocab', 'Vocabulary'], ['list', 'Reading list'], ['progress', 'Progress']];
 const MAX_FILE = 200 * 1024 * 1024;
@@ -13,18 +13,43 @@ export async function renderHome(root, tab = 'library') {
   const signed = account.signedIn();
   root.innerHTML = `
     <header class="top">
-      <a class="brand" href="#/"><span class="logo">${I.book}</span><span><b>Reading Studio</b><small>HaiEduTech</small></span></a>
-      <span class="grow"></span>
-      <button class="icon" data-settings title="Settings" aria-label="Settings">${I.settings}</button>
-      <div class="who">${signed
-        ? `<span class="dot" aria-hidden="true"></span><span class="tiny muted">AI on</span><button class="btn small quiet" data-signout>Sign out</button>`
-        : '<button class="btn small primary" data-signin>Sign in</button>'}</div>
+      <div class="top-in">
+        <a class="brand" href="#/" aria-label="Reading Studio home">
+          <img class="brand-logo" src="icons/logo-64.png" width="40" height="40" alt="HaiEduTech">
+          <span><b>Reading Studio</b><small>by HaiEduTech</small></span>
+        </a>
+        <nav class="topnav" aria-label="Sections">${TABS.map(([id, label]) => `<a class="${id === tab ? 'on' : ''}" href="#/${id === 'library' ? '' : id}">${label}<span class="count" data-count="${id}"></span></a>`).join('')}</nav>
+        <span class="grow"></span>
+        <button class="icon" data-themebtn title="Change theme" aria-label="Change theme">${I.sun}</button>
+        <button class="icon" data-settings title="Settings" aria-label="Settings">${I.settings}</button>
+        <div class="who">${signed
+          ? `<span class="ai-on" title="AI tools are on for your HaiEduTech account"><span class="dot" aria-hidden="true"></span>AI on</span><button class="btn small quiet" data-signout>Sign out</button>`
+          : `<button class="btn small primary" data-signin>${I.user} Sign in</button>`}</div>
+      </div>
     </header>
     <main class="home">
-      ${tab === 'library' ? hero() : ''}
-      <nav class="tabs" role="tablist">${TABS.map(([id, label]) => `<a class="tab ${id === tab ? 'on' : ''}" role="tab" href="#/${id === 'library' ? '' : id}">${label}<span class="count" data-count="${id}"></span></a>`).join('')}</nav>
-      <section id="tabbody"></section>
+      ${tab === 'library' ? hero(signed) : ''}
+      <nav class="tabs mobile-tabs" role="tablist">${TABS.map(([id, label]) => `<a class="tab ${id === tab ? 'on' : ''}" role="tab" href="#/${id === 'library' ? '' : id}">${label}<span class="count" data-count="${id}"></span></a>`).join('')}</nav>
+      <section id="tabbody" class="tabbody"></section>
+      ${tab === 'library' ? features() : ''}
     </main>
+    <footer class="foot">
+      <div class="foot-in">
+        <a class="brand" href="https://haiedutech.com/" target="_blank" rel="noopener">
+          <img class="brand-logo" src="icons/logo-64.png" width="34" height="34" alt="">
+          <span><b>HaiEduTech</b><small>The intersection of language and technology</small></span>
+        </a>
+        <span class="grow"></span>
+        <nav class="foot-links">
+          <a href="https://haiedutech.com/" target="_blank" rel="noopener">haiedutech.com</a>
+          <a href="privacy.html">Privacy</a>
+          <a href="mailto:contact@haiedutech.com">Contact</a>
+          <button class="linklike" data-keys>Keyboard shortcuts</button>
+        </nav>
+      </div>
+      <p class="foot-note">© 2026 HaiEduTech · Helsinki, Finland. Your documents and notes stay in this browser.</p>
+    </footer>
+    <div class="dropzone-overlay" hidden><div>${I.upload}<b>Drop to add to your library</b><span>PDF or text files</span></div></div>
     <input type="file" id="file" accept="application/pdf,.pdf,.txt,text/plain" multiple hidden>`;
   bindCommon(root, s);
   counts(root);
@@ -35,30 +60,59 @@ export async function renderHome(root, tab = 'library') {
   else if (tab === 'progress') await progress(body, s);
 }
 
-function hero() {
-  return `<div class="hero">
-    <div>
-      <h1>Read research with confidence.</h1>
-      <p class="lead">Open a PDF, highlight and take notes, translate hard parts into Vietnamese, get clear summaries, and find related papers. Everything you read stays on your device.</p>
-      <ul class="feat">
-        <li>${I.translate}<span>Translate any sentence or paragraph into Vietnamese, with key terms</span></li>
-        <li>${I.sparkle}<span>Summaries of a page, a chapter or the whole paper (aim, method, findings)</span></li>
-        <li>${I.chat}<span>Ask questions about the document and get answers with page numbers</span></li>
-        <li>${I.note}<span>Highlights and notes in four colours, exported to Markdown</span></li>
-        <li>${I.word}<span>Save academic words and review them with flashcards</span></li>
-        <li>${I.globe}<span>Related reading from OpenAlex with free PDFs and APA references</span></li>
+function hero(signed) {
+  return `<section class="hero">
+    <div class="hero-copy">
+      <span class="eyebrow">${I.sparkle} Research reading, made easier</span>
+      <h1>Read research papers <em>with confidence.</em></h1>
+      <p class="lead">Open a PDF, highlight and take notes, translate hard passages into Vietnamese, get clear summaries and find related papers, all in one calm reading space.</p>
+      <div class="cta">
+        <button class="btn primary lg" data-pick>${I.upload} Open a PDF</button>
+        <button class="btn lg" data-paste>${I.text} Paste text</button>
+        <button class="btn lg quiet" data-url>${I.link} From a link</button>
+      </div>
+      <ul class="trust">
+        <li>${I.check} Free to read and take notes</li>
+        <li>${I.check} Files stay on your device</li>
+        <li>${I.check} ${signed ? 'AI tools are on' : 'AI tools with your HaiEduTech account'}</li>
       </ul>
     </div>
-    <div class="drop" id="drop">
-      <div class="big">${I.upload}</div>
-      <div><b>Drop a PDF here</b><div class="muted tiny">or choose a file · up to 200 MB · stays in this browser</div></div>
-      <div class="row">
-        <button class="btn primary" data-pick>${I.upload} Open PDF</button>
-        <button class="btn" data-paste>${I.text} Paste text</button>
-        <button class="btn" data-url>${I.link} From a link</button>
+    <div class="hero-art" aria-hidden="true">
+      <div class="mock">
+        <div class="mock-bar"><i></i><i></i><i></i><span>Early intervention with RL · p. 3 / 18</span></div>
+        <div class="mock-body">
+          <div class="mock-page">
+            <b>3. Method</b>
+            <p>We formulate early intervention as a <mark class="y">sequential decision problem</mark> in which an agent observes weekly engagement.</p>
+            <p>The reward balances the <mark class="g">expected benefit of an intervention against its cost</mark>, with a fairness penalty.</p>
+            <p class="lines"><i></i><i></i><i style="width:70%"></i></p>
+          </div>
+          <div class="mock-panel">
+            <span class="mock-tag">Vietnamese</span>
+            <p>Mô hình hoá can thiệp sớm như một <b>bài toán ra quyết định tuần tự</b>.</p>
+            <span class="mock-tag alt">Key terms</span>
+            <p class="small"><b>sequential</b>: tuần tự<br><b>reward</b>: phần thưởng</p>
+          </div>
+        </div>
       </div>
+      <div class="drop" id="drop">${I.upload}<span><b>Drop a PDF here</b><small>up to 200 MB · stays in this browser</small></span></div>
     </div>
-  </div>`;
+  </section>`;
+}
+
+function features() {
+  const f = [
+    [I.translate, 'Vietnamese translation', 'Select a sentence or paragraph to get an accurate translation, a simpler English version and the key terms.'],
+    [I.sparkle, 'Clear summaries', 'Summarize a page, a chapter or the whole paper: aim, method, findings and limitations.'],
+    [I.chat, 'Ask the document', 'Ask questions and get answers with page numbers and exact quotes you can check.'],
+    [I.note, 'Highlights and notes', 'Four colours, notes on any passage, and a clean Markdown export for your writing.'],
+    [I.word, 'Build vocabulary', 'Save academic words with meanings in context and review them with flashcards.'],
+    [I.globe, 'Related reading', 'Find related papers in OpenAlex with free PDFs, a reading list and APA references.'],
+  ];
+  return `<section class="features" aria-label="What you can do">
+    <h2>Everything you need for serious reading</h2>
+    <div class="fgrid">${f.map(([icon, t, d]) => `<div class="fcard"><span class="ficon">${icon}</span><h3>${t}</h3><p>${d}</p></div>`).join('')}</div>
+  </section>`;
 }
 
 async function counts(root) {
@@ -70,35 +124,54 @@ async function counts(root) {
   set('list', list.length);
 }
 
+let dragBound = false;
 function bindCommon(root, s) {
   root.onclick = async (e) => {
     const t = e.target;
     if (t.closest('[data-signin]')) account.signIn();
     else if (t.closest('[data-signout]')) { await account.signOut(); toast('Signed out on this site'); renderHome(root, currentTab()); }
-    else if (t.closest('[data-pick]')) $('#file', root).click();
+    else if (t.closest('[data-pick]') || t.closest('#drop')) $('#file', root).click();
     else if (t.closest('[data-paste]')) pasteDialog();
     else if (t.closest('[data-url]')) urlDialog();
     else if (t.closest('[data-settings]')) settingsDialog(root);
+    else if (t.closest('[data-keys]')) keysDialog();
+    else if (t.closest('[data-themebtn]')) {
+      const order = ['light', 'sepia', 'dark'];
+      const cur = (await getSettings()).theme;
+      const next = order[(order.indexOf(cur) + 1) % order.length];
+      await setSetting('theme', next);
+      document.documentElement.dataset.theme = next;
+      toast(`Theme: ${next}`);
+    }
   };
   $('#file', root).onchange = async (e) => {
     const files = Array.from(e.target.files || []);
     e.target.value = '';
-    let last = null;
-    for (const f of files) last = (await addFile(f)) || last;
-    if (last) location.hash = `#/read/${last}`;
+    await addMany(files);
   };
-  const drop = $('#drop', root);
-  if (drop) {
-    ['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); }));
-    ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, () => drop.classList.remove('over')));
-    drop.addEventListener('drop', async (e) => {
+  // Dropping files anywhere on the home screens adds them to the library.
+  if (!dragBound) {
+    dragBound = true;
+    let depth = 0;
+    const overlay = () => document.querySelector('.dropzone-overlay');
+    const active = (e) => !document.body.classList.contains('reading') && e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+    window.addEventListener('dragenter', (e) => { if (!active(e)) return; e.preventDefault(); depth++; const o = overlay(); if (o) o.hidden = false; });
+    window.addEventListener('dragover', (e) => { if (active(e)) e.preventDefault(); });
+    window.addEventListener('dragleave', (e) => { if (!active(e)) return; depth = Math.max(0, depth - 1); if (!depth) { const o = overlay(); if (o) o.hidden = true; } });
+    window.addEventListener('drop', async (e) => {
+      if (!active(e)) return;
       e.preventDefault();
-      const files = Array.from(e.dataTransfer.files || []);
-      let last = null;
-      for (const f of files) last = (await addFile(f)) || last;
-      if (last) location.hash = `#/read/${last}`;
+      depth = 0;
+      const o = overlay(); if (o) o.hidden = true;
+      await addMany(Array.from(e.dataTransfer.files || []));
     });
   }
+}
+
+async function addMany(files) {
+  let last = null;
+  for (const f of files) last = (await addFile(f)) || last;
+  if (last) location.hash = `#/read/${last}`;
 }
 
 const currentTab = () => (location.hash.replace(/^#\/?/, '').split('/')[0] || 'library');
@@ -285,31 +358,61 @@ async function restore(file, root, d) {
 }
 
 // ------------------------------------------------------------------ Library
+/** How far into a PDF the reader has got: 0% on page 1, 100% on the last page. */
+const readPct = (d) => (d.kind !== 'pdf' ? 0 : d.pages <= 1 ? (d.openedAt ? 100 : 0) : Math.round((((d.maxPage || 1) - 1) / (d.pages - 1)) * 100));
+
 async function library(body) {
   const docs = (await db.all('docs')).sort((a, b) => (b.openedAt || b.addedAt) - (a.openedAt || a.addedAt));
   if (!docs.length) {
-    body.innerHTML = `<div class="empty">${I.book}<p>Your library is empty. Open a PDF to start reading.</p></div>`;
+    body.innerHTML = `<div class="empty card">${I.book}<h3>Your library is empty</h3><p>Open a PDF or paste an article to start reading. Everything stays in this browser.</p>
+      <div class="cta" style="justify-content:center"><button class="btn primary" data-pick>${I.upload} Open a PDF</button><button class="btn" data-paste>${I.text} Paste text</button></div></div>`;
     return;
   }
-  body.innerHTML = `<div class="toolbar"><input class="input" type="search" placeholder="Search your library" data-libq aria-label="Search your library"></div>
+  const last = docs.find((d) => d.openedAt);
+  const sortKey = (() => { try { return localStorage.getItem('rs.sort') || 'recent'; } catch { return 'recent'; } })();
+  body.innerHTML = `
+    ${last ? `<div class="continue card" data-open="${last.id}" tabindex="0">
+      <div class="ccover">${last.cover ? `<img src="${last.cover}" alt="">` : last.kind === 'text' ? I.text : I.book}</div>
+      <div class="cbody"><span class="eyebrow small">Continue reading</span><h3>${esc(last.title)}</h3>
+        <p class="muted tiny">${last.kind === 'pdf' ? `Page ${last.lastPage || 1} of ${last.pages}` : 'Article'}${last.seconds ? ` · ${minutes(last.seconds)} read` : ''} · opened ${ago(last.openedAt)}</p>
+        ${last.kind === 'pdf' ? `<div class="bar"><i style="width:${readPct(last)}%"></i></div>` : ''}</div>
+      <span class="btn primary">${I.book} Continue</span></div>` : ''}
+    <div class="section-head"><h2>Your library</h2><span class="chip">${docs.length}</span><span class="grow"></span>
+      <input class="input search" type="search" placeholder="Search title or author" data-libq aria-label="Search your library">
+      <select class="input sel" data-sort aria-label="Sort">
+        <option value="recent" ${sortKey === 'recent' ? 'selected' : ''}>Recently opened</option>
+        <option value="added" ${sortKey === 'added' ? 'selected' : ''}>Recently added</option>
+        <option value="title" ${sortKey === 'title' ? 'selected' : ''}>Title A–Z</option>
+        <option value="progress" ${sortKey === 'progress' ? 'selected' : ''}>Progress</option>
+      </select></div>
     <div class="grid" id="docs"></div>`;
-  const draw = (q = '') => {
+  let q = '';
+  let sort = sortKey;
+  const pctOf = readPct;
+  const draw = () => {
     const ql = q.toLowerCase();
     const shown = docs.filter((d) => !ql || `${d.title} ${d.author}`.toLowerCase().includes(ql));
+    if (sort === 'added') shown.sort((a, b) => b.addedAt - a.addedAt);
+    else if (sort === 'title') shown.sort((a, b) => a.title.localeCompare(b.title));
+    else if (sort === 'progress') shown.sort((a, b) => pctOf(b) - pctOf(a));
     $('#docs', body).innerHTML = shown.map((d) => {
-      const pct = d.kind === 'pdf' ? Math.round(((d.maxPage || 1) / Math.max(1, d.pages)) * 100) : 0;
+      const pct = pctOf(d);
       return `<article class="card doc" data-open="${d.id}" tabindex="0" aria-label="${esc(d.title)}">
-        <div class="cover">${d.cover ? `<img src="${d.cover}" alt="" loading="lazy">` : d.kind === 'text' ? I.text : I.book}</div>
-        <h3>${esc(d.title)}</h3>
-        <div class="meta">${d.author ? `<span>${esc(d.author.slice(0, 40))}</span>` : ''}<span>${d.kind === 'pdf' ? `${d.pages} pages` : 'Article'}</span>${d.seconds ? `<span>${minutes(d.seconds)} read</span>` : ''}<span>${d.openedAt ? `opened ${ago(d.openedAt)}` : 'new'}</span></div>
-        ${d.kind === 'pdf' ? `<div class="bar" title="Read up to page ${d.maxPage || 1}"><i style="width:${pct}%"></i></div>` : ''}
-        ${d.missing ? '<span class="chip">File missing: open the PDF again</span>' : ''}
+        <div class="cover">${d.cover ? `<img src="${d.cover}" alt="" loading="lazy">` : `<span class="cover-ph">${d.kind === 'text' ? I.text : I.book}<b>${esc(d.title.slice(0, 60))}</b></span>`}
+          <span class="kind">${d.kind === 'pdf' ? 'PDF' : 'Article'}</span></div>
+        <div class="doc-body">
+          <h3>${esc(d.title)}</h3>
+          <div class="meta">${d.author ? `<span>${esc(d.author.slice(0, 40))}</span>` : ''}<span>${d.kind === 'pdf' ? `${d.pages} pages` : 'Article'}</span>${d.seconds ? `<span>${minutes(d.seconds)}</span>` : ''}</div>
+          ${d.kind === 'pdf' ? `<div class="prog"><div class="bar" title="Read up to page ${d.maxPage || 1}"><i style="width:${pct}%"></i></div><span>${pct}%</span></div>` : `<div class="meta"><span>${d.openedAt ? `opened ${ago(d.openedAt)}` : 'new'}</span></div>`}
+          ${d.missing ? '<span class="chip warn">File missing: open the PDF again</span>' : ''}
+        </div>
         <button class="icon menu" data-del="${d.id}" title="Remove from library" aria-label="Remove ${esc(d.title)}">${I.trash}</button>
       </article>`;
     }).join('') || '<p class="muted">No documents match.</p>';
   };
   draw();
-  $('[data-libq]', body).addEventListener('input', (e) => draw(e.target.value));
+  $('[data-libq]', body).addEventListener('input', (e) => { q = e.target.value; draw(); });
+  $('[data-sort]', body).addEventListener('change', (e) => { sort = e.target.value; try { localStorage.setItem('rs.sort', sort); } catch { /* private mode */ } draw(); });
   body.addEventListener('click', async (e) => {
     const del = e.target.closest('[data-del]');
     if (del) {

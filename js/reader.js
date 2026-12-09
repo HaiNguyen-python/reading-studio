@@ -2,7 +2,7 @@
 // reading time, and the tool panel (panel.js) for AI help, notes, learning and related reading.
 import { db, getSettings, setSetting } from './db.js';
 import { openPdf, allText, outline as pdfOutline, pdfjs } from './pdf.js';
-import { $, $$, esc, uid, debounce, toast, today, I, wordCount } from './util.js';
+import { $, $$, esc, uid, debounce, toast, today, I, wordCount, keysDialog } from './util.js';
 import { Panel } from './panel.js';
 
 const COLORS = ['yellow', 'green', 'blue', 'pink'];
@@ -328,11 +328,13 @@ export class Reader {
     this.settings = await getSettings();
     document.body.classList.add('reading');
     document.title = `${doc.title} · Reading Studio`;
+    this.root.onclick = null; // the home screen's click handler must not act inside the reader
     this.root.innerHTML = `
       <div class="reader">
         <div class="progress-line" style="width:0"></div>
         <header class="rbar">
           <button class="icon" data-act="back" title="Library (Esc)" aria-label="Back to library">${I.back}</button>
+          <img class="brand-logo sm hide-sm" src="icons/logo-64.png" width="28" height="28" alt="HaiEduTech" data-act="back" title="Library">
           <button class="icon" data-act="side" title="Contents and search" aria-label="Contents and search">${I.list}</button>
           <div class="title">${esc(doc.title)}<small>${esc(doc.author || (doc.kind === 'text' ? 'Article' : 'PDF'))}</small></div>
           <div class="pageno"><input aria-label="Page" inputmode="numeric" value="1"><span class="of">/ <span class="total">…</span></span></div>
@@ -342,6 +344,7 @@ export class Reader {
           <button class="icon hide-sm" data-act="zin" title="Zoom in (+)" aria-label="Zoom in">${I.plus}</button>
           ${doc.kind === 'pdf' ? '<button class="btn small quiet hide-sm" data-act="fit" title="Fit width">Fit</button>' : ''}
           <span class="sep hide-sm"></span>
+          <button class="icon hide-sm" data-act="keys" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">${I.quiz}</button>
           <button class="icon" data-act="theme" title="Light, sepia or dark" aria-label="Change theme">${I.sun}</button>
           <button class="icon on" data-act="panel" title="Tools panel" aria-label="Tools panel">${I.panel}</button>
         </header>
@@ -352,7 +355,7 @@ export class Reader {
             <h4 id="olh" hidden>Contents</h4>
             <div id="outline"></div>
           </aside>
-          <main class="pages" tabindex="0" aria-label="Document"><div class="loading" style="justify-content:center;padding:60px"><div class="spin"></div>Opening…</div></main>
+          <main class="pages" tabindex="0" aria-label="Document"><div class="opening"><div class="skeleton"><i></i><i></i><i></i><i style="width:60%"></i></div><div class="loading"><div class="spin"></div>Opening your document…</div></div></main>
           <aside class="tools" aria-label="Tools"></aside>
         </div>
       </div>`;
@@ -453,7 +456,7 @@ export class Reader {
 
   // ---------- top bar ----------
   bindBar() {
-    this.root.addEventListener('click', (e) => {
+    this.root.addEventListener('click', this.onBarClick = (e) => {
       const b = e.target.closest('[data-act]');
       if (!b || !this.root.contains(b)) return;
       const act = b.dataset.act;
@@ -464,6 +467,7 @@ export class Reader {
       else if (act === 'panel') this.togglePanel();
       else if (act === 'side') { this.side.hidden = !this.side.hidden; b.classList.toggle('on', !this.side.hidden); if (!this.side.hidden) $('#find', this.root).focus(); }
       else if (act === 'theme') this.cycleTheme();
+      else if (act === 'keys') keysDialog();
     });
     const title = $('.rbar .title', this.root);
     title.title = 'Click to rename';
@@ -740,6 +744,7 @@ export class Reader {
   goto(p) { this.view.goto(p); setTimeout(() => this.onScroll(), 60); }
 
   key(e) {
+    if (document.querySelector('dialog[open]')) return;
     if (e.target.closest('input, textarea, select, [contenteditable]')) return;
     if (e.ctrlKey || e.metaKey) {
       if (e.key === 'f') { e.preventDefault(); this.side.hidden = false; $('#find', this.root).focus(); }
@@ -747,6 +752,7 @@ export class Reader {
       else if (e.key === '-') { e.preventDefault(); this.view.zoomStep(-1); }
       return;
     }
+    if (e.key === '?') { keysDialog(); return; }
     if (e.key === 'Escape') { if (this.selbar) this.hideSelbar(); else this.exit(); }
     else if (e.key === '+' || e.key === '=') this.view.zoomStep(1);
     else if (e.key === '-') this.view.zoomStep(-1);
@@ -800,6 +806,7 @@ export class Reader {
     clearInterval(this.timer);
     this.hideSelbar();
     document.removeEventListener('keydown', this.onKey);
+    this.root.removeEventListener('click', this.onBarClick);
     document.removeEventListener('visibilitychange', this.onVis);
     document.removeEventListener('pointerup', this.onUp);
     document.removeEventListener('selectionchange', this.onSel);

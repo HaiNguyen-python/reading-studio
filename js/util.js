@@ -95,3 +95,28 @@ export const I = {
   pen: svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
   external: svg('<path d="M14 4h6v6M20 4 10 14"/><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/>'),
 };
+
+/** A small dialog listing the keyboard shortcuts of the reader. */
+export function keysDialog() {
+  if (document.querySelector('dialog.keys')) return;
+  const rows = [
+    ['Select text, then T', 'Translate into Vietnamese'],
+    ['Select text, then H', 'Highlight in yellow'],
+    ['Select text, then N', 'Highlight and add a note'],
+    ['← / →', 'Previous / next page'],
+    ['+ / −', 'Zoom in / out'],
+    ['Ctrl + F', 'Search in the document'],
+    ['Esc', 'Close the toolbar, or go back to the library'],
+    ['?', 'Show this list'],
+  ];
+  const d = document.createElement('dialog');
+  d.className = 'keys';
+  d.innerHTML = `<div class="dlg"><h3>Keyboard shortcuts</h3>
+    <table class="keytable">${rows.map(([k, v]) => `<tr><td><span class="kbd">${esc(k)}</span></td><td>${esc(v)}</td></tr>`).join('')}</table>
+    <div class="row"><button class="btn primary" value="ok">Got it</button></div></div>`;
+  document.body.append(d);
+  d.addEventListener('close', () => d.remove());
+  d.querySelector('button').onclick = () => d.close();
+  d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
+  d.showModal();
+}

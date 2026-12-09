@@ -7,10 +7,10 @@ import { searchWorks, apa } from './related.js';
 import { $, $$, esc, uid, toast, paras, debounce, download, fileSafe, I, today } from './util.js';
 
 const TABS = [
-  ['assistant', 'Assistant'],
-  ['notes', 'Notes'],
-  ['learn', 'Learn'],
-  ['related', 'Related'],
+  ['assistant', 'Assistant', I.sparkle],
+  ['notes', 'Notes', I.note],
+  ['learn', 'Learn', I.word],
+  ['related', 'Related', I.globe],
 ];
 const LANG_LABEL = { en: 'EN', vi: 'VI', both: 'EN + VI' };
 
@@ -33,7 +33,7 @@ export class Panel {
     this.tab = TABS.some((t) => t[0] === this.s.panel) ? this.s.panel : 'assistant';
     this.el.innerHTML = `
       <div class="grab"></div>
-      <nav class="ttabs" role="tablist">${TABS.map(([id, label]) => `<button class="tab" role="tab" data-tab="${id}">${label}${id === 'notes' ? '<span class="count"></span>' : ''}</button>`).join('')}
+      <nav class="ttabs" role="tablist">${TABS.map(([id, label, icon]) => `<button class="tab" role="tab" data-tab="${id}">${icon}<span>${label}</span>${id === 'notes' ? '<span class="count"></span>' : ''}</button>`).join('')}
         <span class="grow"></span><button class="icon" data-close title="Close panel" aria-label="Close panel">${I.x}</button></nav>
       <div class="tbody"></div>
       <div class="tfoot" hidden></div>`;
