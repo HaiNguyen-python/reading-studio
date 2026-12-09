@@ -1,0 +1,26 @@
+# Reading Studio (reading.haiedutech.com)
+
+A PDF reader for research reading and academic reading skills, by HaiEduTech.
+
+- PDF reading with pdf.js (bundled in `vendor/pdfjs`, Apache-2.0): continuous pages, zoom, outline, search.
+- Highlights in four colours and notes; export to Markdown.
+- Select text → translate into Vietnamese, explain, look up a word, ask a question.
+- Summaries of a page, a range of pages or the whole document (research aim, method, findings, limitations).
+- Questions about the document answered with page numbers.
+- Learn: key academic words, comprehension questions, summary practice with feedback; saved words with flashcard review.
+- Related reading from OpenAlex, reading list, APA 7 references.
+- Reading time, daily goal and streak.
+
+Everything is stored in the browser (IndexedDB). AI tools call the HaiEduTech Edge Function `reading-ai`
+(in the haiedutech repo: `supabase/functions/reading-ai`, migration `20261209120000_reading_ai_usage.sql`) and need a
+HaiEduTech account (single sign-on through haiedutech.com/sso).
+
+## Develop
+
+No build step. Serve the folder, for example `npx serve .`, and open http://localhost:3000.
+After changing files run `node tools/build-sw.mjs` to refresh the service worker. Tests: `npm test` (Playwright).
+
+## Deploy
+
+GitHub Pages from `main`, root folder, custom domain `reading.haiedutech.com` (CNAME file).
+DNS: CNAME `reading` → `hainguyen-python.github.io`.
