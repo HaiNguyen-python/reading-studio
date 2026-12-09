@@ -8,18 +8,21 @@
   <meta name="theme-color" content="#0f766e">
   <link rel="canonical" href="https://reading.haiedutech.com/">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="icon" href="icons/favicon-32.png" type="image/png" sizes="32x32">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <meta property="og:title" content="Reading Studio · HaiEduTech">
   <meta property="og:description" content="A PDF reader for research: notes, Vietnamese translation, AI summaries and related papers.">
   <meta property="og:url" content="https://reading.haiedutech.com/">
   <meta property="og:type" content="website">
+  <meta property="og:image" content="https://reading.haiedutech.com/icons/icon-512.png">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' https://ldbrjxtqcnrbdimexrif.supabase.co https://api.openalex.org https://api.mymemory.translated.net https://api.dictionaryapi.dev https:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <link rel="preload" href="fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/source-serif-4-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="css/app.css">
   <script type="module" src="js/app.js"></script>
 </head>
 <body>
   <noscript><p style="padding:20px">Reading Studio needs JavaScript.</p></noscript>
-  <div id="app"><div class="loading" style="justify-content:center;padding:80px"><div class="spin"></div>Loading…</div></div>
+  <div id="app"><div class="loading" style="justify-content:center;padding:80px;flex-direction:column"><img src="icons/logo-128.png" width="72" height="72" alt="HaiEduTech" style="border-radius:50%"><div class="spin"></div></div></div>
 </body>
 </html>
