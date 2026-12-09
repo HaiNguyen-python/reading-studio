@@ -37,5 +37,17 @@ with sync_playwright() as p:
     page.screenshot(path="20-text.png")
     # reload keeps highlight
     page.reload(); page.wait_for_selector("mark.hlm.green"); print("persisted highlight ok")
+    theme0 = page.evaluate("document.documentElement.dataset.theme")
+    page.click(".article p"); page.click("[data-tab=notes]"); page.click("[data-tab=assistant]")
+    print("theme unchanged by clicks:", theme0 == page.evaluate("document.documentElement.dataset.theme"))
+    # leave and re-open documents several times; old readers must not react
+    for _ in range(2):
+        page.click("button[data-act=back]"); page.wait_for_selector(".doc")
+        page.locator(".doc").first.click(); page.wait_for_selector(".rbar")
+        time.sleep(0.8)
+    page.click("[data-act=zin]"); time.sleep(0.4)
+    print("re-open ok, zoom:", page.inner_text(".zoomv"))
+    page.keyboard.press("?"); page.wait_for_selector("dialog.keys"); page.keyboard.press("Escape"); time.sleep(0.3)
+    print("still in reader after Esc on dialog:", page.locator(".rbar").count() == 1)
     b.close()
 print("ERRORS:", *errors, sep="\n")
