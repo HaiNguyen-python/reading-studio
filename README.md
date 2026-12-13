@@ -8,7 +8,7 @@ A PDF reader for research reading and academic reading skills, by HaiEduTech.
 - Summaries of a page, a range of pages or the whole document (research aim, method, findings, limitations).
 - Questions about the document answered with page numbers.
 - Learn: key academic words, comprehension questions, summary practice with feedback; saved words with flashcard review.
-- Vocabulary page: spaced flashcards (keys 1–4, word-first or meaning-first), five practice games (meaning quiz, word quiz, fill the gap with the sentence you read, spelling, listen and write), pronunciation, filters, personal notes, CSV and Anki export. No AI calls.
+- Vocabulary page: spaced flashcards (keys 1–4, word-first or meaning-first), five practice games (meaning quiz, word quiz, fill the gap with the sentence you read, spelling, listen and write), American English IPA for every word (CMU Pronouncing Dictionary, data/ipa-us.txt, built with tools/build-ipa.py), pronunciation, filters, personal notes, CSV and Anki export. No AI calls.
 - Related reading from OpenAlex, reading list, APA 7 references.
 - Reading time, daily goal and streak.
 

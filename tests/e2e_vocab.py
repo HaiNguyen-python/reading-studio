@@ -30,6 +30,10 @@ with sync_playwright() as p:
     }""", [list(w) for w in WORDS])
     page.goto(BASE + "#/vocab")
     page.wait_for_selector(".vstats")
+    page.wait_for_selector(".vipa")
+    ipas = page.evaluate("[...document.querySelectorAll('.vword')].map(c => c.querySelector('h4').childNodes[0].textContent.trim() + ' ' + (c.querySelector('.vipa')?.textContent || '-'))")
+    print("ipa:", ipas)
+    assert "/ɪnˈtɛrəˌɡeɪt/" in " ".join(ipas) and len([x for x in ipas if x.endswith('/')]) == 6
     page.screenshot(path="v01-vocab.png", full_page=True)
     assert page.locator(".vword").count() == 6
     stats = page.inner_text(".vstats")

@@ -45,6 +45,60 @@ export function speak(text, rate = 0.9) {
   } catch { return false; }
 }
 
+// ------------------------------------------------------------------ American English IPA
+// From the CMU Pronouncing Dictionary (data/ipa-us.txt, built by tools/build-ipa.py), loaded only when a word
+// has no IPA yet. The result is saved on the word, so it syncs and other devices never need the list.
+let ipaMap = null;
+async function loadIpa() {
+  if (!ipaMap) {
+    ipaMap = fetch('data/ipa-us.txt').then((r) => (r.ok ? r.text() : '')).then((txt) => {
+      const m = new Map();
+      for (const line of txt.split('\n')) { const k = line.indexOf('\t'); if (k > 0) m.set(line.slice(0, k), line.slice(k + 1)); }
+      return m;
+    }).catch(() => { ipaMap = null; return new Map(); });
+  }
+  return ipaMap;
+}
+const LETTERS = { a: 'eɪ', b: 'biː', c: 'siː', d: 'diː', e: 'iː', f: 'ɛf', g: 'dʒiː', h: 'eɪtʃ', i: 'aɪ', j: 'dʒeɪ', k: 'keɪ', l: 'ɛl', m: 'ɛm', n: 'ɛn', o: 'oʊ', p: 'piː', q: 'kjuː', r: 'ɑːr', s: 'ɛs', t: 'tiː', u: 'juː', v: 'viː', w: 'ˈdʌbəljuː', x: 'ɛks', y: 'waɪ', z: 'ziː' };
+/** An acronym said letter by letter: HSD -> ˌeɪtʃˌɛsˈdiː. */
+const spell = (s) => [...s.toLowerCase()].map((c, k, a) => (k === a.length - 1 ? 'ˈ' : 'ˌ') + LETTERS[c]).join('').replace(/[ˈˌ](ˈ)/g, '$1');
+/** IPA of a word or short phrase, e.g. "interrogate" -> "/ɪnˈtɛrəˌɡeɪt/"; '' if a part is unknown. */
+export function ipaOf(term, map) {
+  const clean = String(term || '').replace(/[’]/g, "'").trim();
+  const whole = map.get(clean.toLowerCase());
+  if (whole) return `/${whole}/`;
+  const parts = clean.split(/\s+/).filter(Boolean);
+  if (!parts.length || parts.length > 6) return '';
+  const look = (raw) => {
+    const p = raw.replace(/^[^A-Za-z']+|[^A-Za-z']+$/g, '');
+    if (!p) return null;
+    if (/^[A-Z]{2,6}s?$/.test(p)) return map.get(p) || spell(p.replace(/s$/, '')) + (p.endsWith('s') ? 'z' : ''); // acronyms
+    const l = p.toLowerCase();
+    let v = map.get(l);
+    if (!v && l.includes('-')) { const bits = l.split('-').map((b) => map.get(b)); if (bits.every(Boolean)) v = bits.join(' '); }
+    if (!v && l.endsWith("'s")) { const b = map.get(l.slice(0, -2)); if (b) v = b + (/([szʃʒ]|tʃ|dʒ)$/.test(b) ? 'ɪz' : /[ptkfθ]$/.test(b) ? 's' : 'z'); }
+    return v || '';
+  };
+  const out = [];
+  for (const raw of parts) {
+    const v = look(raw);
+    if (v === null) continue;
+    if (!v) return '';
+    out.push(v);
+  }
+  return out.length ? `/${out.join(' ')}/` : '';
+}
+/** Adds IPA to saved words that do not have it yet (once per word). Returns how many were changed. */
+export async function fillIpa(words) {
+  const todo = words.filter((w) => w.ipa === undefined);
+  if (!todo.length) return 0;
+  const map = await loadIpa();
+  if (!map.size) return 0;
+  for (const w of todo) { w.ipa = ipaOf(w.word, map); await db.put('vocab', w); }
+  return todo.length;
+}
+const ipaHtml = (w) => (w.ipa ? `<span class="vipa" title="American English">${esc(w.ipa)}</span>` : '');
+
 // ------------------------------------------------------------------ Word forms in the example sentence
 /** A pattern that finds the saved word in its example, also as "underscores", "illuminating", "concomitantly". */
 export function formPattern(word) {
@@ -138,7 +192,7 @@ export async function vocab(body) {
     const st = stage(w);
     const days = Math.round((new Date(w.due) - new Date(t)) / 864e5);
     return `<div class="card item vword" data-wid="${esc(w.id)}"><div class="body">
-      <h4>${esc(w.word)} ${w.pos ? `<span class="chip">${esc(w.pos)}</span>` : ''} <span class="chip ${st === 'mastered' ? 'ok' : ''}">${STAGE[st]}</span>
+      <h4>${esc(w.word)} ${ipaHtml(w)} ${w.pos ? `<span class="chip">${esc(w.pos)}</span>` : ''} <span class="chip ${st === 'mastered' ? 'ok' : ''}">${STAGE[st]}</span>
         ${speakOk ? `<button class="icon vsay" data-say aria-label="Say ${esc(w.word)}" title="Listen">${I.chat}</button>` : ''}</h4>
       ${w.vi ? `<p class="vi" style="font-family:var(--serif)">${esc(w.vi)}</p>` : ''}${w.en ? `<p class="tiny muted">${esc(w.en)}</p>` : ''}
       ${w.example ? `<p class="tiny"><i>${esc(w.example)}</i></p>` : ''}
@@ -154,6 +208,8 @@ export async function vocab(body) {
     $('#words', body).innerHTML = list.length ? list.map(card).join('') : '<p class="muted">No words match.</p>';
   };
   draw();
+  // Pronunciation for words saved before IPA existed (or on another device); redraws once it is in.
+  fillIpa(words).then((n) => { if (n && body.isConnected && $('#words', body)) draw(); }).catch(() => {});
 
   // Handlers are assigned (not added) so coming back from a game does not stack them.
   $('[data-vq]', body).oninput = (e) => { view.q = e.target.value; draw(); };
@@ -174,7 +230,7 @@ export async function vocab(body) {
     if (w && e.target.closest('[data-editw]')) { editForm(el, w); return; }
     if (w && e.target.closest('[data-savew]')) {
       const f = $('.vedit', el);
-      for (const k of ['vi', 'en', 'example', 'memo']) w[k] = f.querySelector(`[name="${k}"]`).value.trim();
+      for (const k of ['ipa', 'vi', 'en', 'example', 'memo']) w[k] = f.querySelector(`[name="${k}"]`).value.trim();
       await db.put('vocab', w); el.outerHTML = card(w); toast('Saved'); return;
     }
     if (w && e.target.closest('[data-cancelw]')) { el.outerHTML = card(w); return; }
@@ -211,7 +267,8 @@ function confirmDelete(el) {
 function editForm(el, w) {
   const f = $('.vedit', el);
   f.hidden = false;
-  f.innerHTML = `<label class="tiny">Meaning in your language<input class="input" name="vi" value="${esc(w.vi || '')}"></label>
+  f.innerHTML = `<label class="tiny">Pronunciation (IPA, American English)<input class="input" name="ipa" value="${esc(w.ipa || '')}" placeholder="/ɪnˈtɛrəˌɡeɪt/"></label>
+    <label class="tiny">Meaning in your language<input class="input" name="vi" value="${esc(w.vi || '')}"></label>
     <label class="tiny">English meaning<input class="input" name="en" value="${esc(w.en || '')}"></label>
     <label class="tiny">Example<textarea class="input" name="example" rows="2">${esc(w.example || '')}</textarea></label>
     <label class="tiny">My note (a collocation, your own sentence, a memory trick)<textarea class="input" name="memo" rows="2">${esc(w.memo || '')}</textarea></label>
@@ -248,8 +305,8 @@ function flashcards(body, queue, back) {
     }
     const w = queue[i];
     const front = flip ? `<p class="vi" style="font-family:var(--serif);font-size:1.3rem">${esc(meaning(w))}</p>${w.vi && w.en ? `<p class="muted">${esc(w.en)}</p>` : ''}${gapped(w) ? `<p class="ctx">${gapHtml(gapped(w))}</p>` : ''}`
-      : `<div class="word">${esc(w.word)}</div>${w.example ? `<p class="ctx">${esc(w.example)}</p>` : ''}`;
-    const backSide = flip ? `<div class="word">${esc(w.word)}</div>` : `<p class="vi" style="font-family:var(--serif);font-size:1.25rem">${esc(w.vi)}</p><p class="muted">${esc(w.en)}</p>`;
+      : `<div class="word">${esc(w.word)}</div>${ipaHtml(w) ? `<p>${ipaHtml(w)}</p>` : ''}${w.example ? `<p class="ctx">${esc(w.example)}</p>` : ''}`;
+    const backSide = flip ? `<div class="word">${esc(w.word)}</div>${ipaHtml(w) ? `<p>${ipaHtml(w)}</p>` : ''}` : `<p class="vi" style="font-family:var(--serif);font-size:1.25rem">${esc(w.vi)}</p><p class="muted">${esc(w.en)}</p>`;
     box.innerHTML = `<div class="card flash" tabindex="-1">
       <div class="toolbar" style="justify-content:space-between;margin:0"><span class="tiny muted">${i + 1} / ${queue.length}</span>
         <div class="seg" role="group" aria-label="Card side"><button data-flip="0" class="${flip ? '' : 'on'}">Word first</button><button data-flip="1" class="${flip ? 'on' : ''}">Meaning first</button></div>
@@ -331,7 +388,7 @@ function practice(body, mode, set, all, back) {
   let right = 0;
   const prompt = (q) => {
     const w = q.w;
-    if (mode === 'meaning') return `<div class="word">${esc(w.word)}</div>${w.pos ? `<p class="tiny muted">${esc(w.pos)}</p>` : ''}`;
+    if (mode === 'meaning') return `<div class="word">${esc(w.word)}</div>${ipaHtml(w) ? `<p>${ipaHtml(w)}</p>` : ''}${w.pos ? `<p class="tiny muted">${esc(w.pos)}</p>` : ''}`;
     if (mode === 'word') return `<p class="vi" style="font-family:var(--serif);font-size:1.3rem">${esc(meaning(w))}</p>${w.vi && w.en ? `<p class="muted">${esc(w.en)}</p>` : ''}`;
     if (mode === 'gap') return `<p class="ctx vctx">${gapHtml(gapped(w))}</p><p class="tiny muted">${esc(meaning(w))}</p>`;
     if (mode === 'spell') return `<p class="vi" style="font-family:var(--serif);font-size:1.3rem">${esc(meaning(w))}</p>${w.vi && w.en ? `<p class="muted">${esc(w.en)}</p>` : ''}${gapped(w) ? `<p class="ctx">${gapHtml(gapped(w))}</p>` : ''}`;
@@ -357,7 +414,7 @@ function practice(body, mode, set, all, back) {
         ${hint && answered === null ? `<p class="vhint">${esc(hintText(w.word))}</p>` : ''}
         ${answered !== null && !ok ? `<p>The word is <b>${esc(w.word)}</b>.</p>` : ''}`;
     }
-    const after = answered === null ? '' : `<div class="vafter"><b>${esc(w.word)}</b>${w.pos ? ` <span class="chip">${esc(w.pos)}</span>` : ''} — ${esc(meaning(w))}${w.example ? `<p class="tiny"><i>${esc(w.example)}</i></p>` : ''}</div>
+    const after = answered === null ? '' : `<div class="vafter"><b>${esc(w.word)}</b> ${ipaHtml(w)}${w.pos ? ` <span class="chip">${esc(w.pos)}</span>` : ''} — ${esc(meaning(w))}${w.example ? `<p class="tiny"><i>${esc(w.example)}</i></p>` : ''}</div>
       <div class="grade"><button class="btn primary" data-next>${i + 1 < qs.length ? 'Next' : 'See results'}</button></div>`;
     box.innerHTML = `<div class="card flash vgame" tabindex="-1">
       <div class="toolbar" style="justify-content:space-between;margin:0"><span class="tiny muted">${name} · ${i + 1} / ${qs.length}</span>

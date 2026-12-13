@@ -517,3 +517,5 @@ dialog.signin { width: min(460px, calc(100vw - 32px)); }
 .vmissed { max-width: 480px; margin: 10px auto 0; text-align: left; }
 .vmissed p { margin: 4px 0; }
 @media (max-width: 640px) { .vstats { grid-template-columns: repeat(3, 1fr); gap: 8px; } .vstats .stat { padding: 10px; } .vstats .stat b { font-size: 1.25rem; } .vstats .stat span { font-size: .74rem; } .vmodes { grid-template-columns: 1fr 1fr; } .vfilters .input[type=search] { min-width: 0; flex: 1 1 100%; max-width: none; } }
+.vipa { font-family: 'Inter', system-ui, sans-serif; font-weight: 400; font-size: .86rem; color: var(--accent); letter-spacing: .01em; }
+.flash .vipa { font-size: 1rem; }
