@@ -11,9 +11,10 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
+  // Only this version's cache answers, so an old cache that is still being removed never serves old files.
   // Character maps for rare PDF fonts and the pronunciation list are cached when first needed.
-  e.respondWith(caches.match(e.request, { ignoreSearch: true }).then((hit) => hit || fetch(e.request).then((res) => {
+  e.respondWith(caches.open(CACHE).then((c) => c.match(e.request, { ignoreSearch: true })).then((hit) => hit || fetch(e.request).then((res) => {
     if (res.ok && (url.pathname.includes('/vendor/pdfjs/') || url.pathname.endsWith('/data/ipa-us.txt'))) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
     return res;
-  }).catch(() => (e.request.mode === 'navigate' ? caches.match('./') : Response.error()))));
+  }).catch(() => (e.request.mode === 'navigate' ? caches.open(CACHE).then((c) => c.match('./')) : Response.error()))));
 });
