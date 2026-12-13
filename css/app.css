@@ -477,3 +477,43 @@ dialog.signin { width: min(460px, calc(100vw - 32px)); }
 .mobile-tabs .store-link { margin-left: auto; }
 .store-icon { display: none; }
 @media (max-width: 920px) { .store-icon { display: inline-grid; place-items: center; color: var(--accent); } }
+
+/* Vocabulary: stats, practice games, word cards */
+.vstats { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.vpractice { margin-bottom: 16px; }
+.vmodes { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+.vmode { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; text-align: left; padding: 12px 13px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); color: var(--ink); cursor: pointer; font: inherit; transition: border-color .15s, transform .15s, background .15s; }
+.vmode svg { width: 20px; height: 20px; color: var(--accent); margin-bottom: 4px; }
+.vmode b { font-size: .95rem; }
+.vmode span { font-size: .8rem; color: var(--ink-2); line-height: 1.35; }
+.vmode:hover:not([disabled]) { border-color: var(--accent); background: var(--surface); transform: translateY(-1px); }
+.vmode[disabled] { opacity: .5; cursor: not-allowed; }
+.vfilters .input[type=search] { min-width: 200px; }
+.vword h4 { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.vword .vsay { width: 28px; height: 28px; }
+.vword .vsay svg { width: 15px; height: 15px; }
+.vactions { display: flex; flex-direction: column; gap: 4px; }
+.vactions .armed { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+.vmemo { display: flex; gap: 6px; align-items: flex-start; color: var(--ink-2); background: var(--surface-2); border-radius: 8px; padding: 5px 8px; }
+.vmemo svg { width: 14px; height: 14px; flex: none; margin-top: 2px; }
+.vedit { display: grid; gap: 8px; margin-top: 10px; }
+.vedit label { display: grid; gap: 3px; color: var(--ink-2); }
+.vgap { display: inline-block; min-width: 5.5em; border-bottom: 2px solid var(--accent); margin: 0 .2em; vertical-align: baseline; height: 1em; }
+.vctx { font-size: 1.12rem; font-style: normal; color: var(--ink); line-height: 1.6; }
+.flash .grade .btn:has(small) { flex-direction: column; gap: 0; line-height: 1.15; min-width: 76px; }
+.flash .grade .btn small { display: block; font-size: .72em; opacity: .75; font-weight: 500; }
+.vgame { text-align: center; }
+.vchoices { max-width: 440px; margin: 16px auto 0; text-align: left; }
+.vchoices .opt { display: flex; gap: 10px; align-items: center; }
+.vkey { display: inline-grid; place-items: center; flex: none; width: 1.5em; height: 1.5em; border-radius: 6px; background: var(--surface-2); color: var(--ink-2); font-size: .78em; font-weight: 650; }
+.vtype { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin: 16px auto 0; max-width: 440px; }
+.vtype .input { flex: 1; min-width: 180px; font-size: 1.1rem; text-align: center; }
+.vtype .input.ok { border-color: #16a34a; background: color-mix(in srgb, #16a34a 10%, var(--surface)); }
+.vtype .input.bad { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 9%, var(--surface)); }
+.vhint { font-family: ui-monospace, monospace; letter-spacing: .25em; font-size: 1.15rem; margin: 10px 0 0; }
+.vplay { margin: 6px auto 4px; }
+.vafter { margin: 16px auto 0; max-width: 480px; text-align: left; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); }
+.vafter p { margin: 4px 0 0; }
+.vmissed { max-width: 480px; margin: 10px auto 0; text-align: left; }
+.vmissed p { margin: 4px 0; }
+@media (max-width: 640px) { .vstats { grid-template-columns: repeat(3, 1fr); gap: 8px; } .vstats .stat { padding: 10px; } .vstats .stat b { font-size: 1.25rem; } .vstats .stat span { font-size: .74rem; } .vmodes { grid-template-columns: 1fr 1fr; } .vfilters .input[type=search] { min-width: 0; flex: 1 1 100%; max-width: none; } }

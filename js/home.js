@@ -8,6 +8,7 @@ import { fmtTime } from './reader.js';
 import { langOptions, langName } from './langs.js';
 import { syncState, syncNow } from './sync.js';
 import { inCloud, fetchDocFile, removeCloudFile, MAX_CLOUD } from './files.js';
+import { vocab } from './vocab.js';
 
 const TABS = [['library', 'Library'], ['vocab', 'Vocabulary'], ['list', 'Reading list'], ['progress', 'Progress']];
 // The HaiEduTech bookstore (books with audio for English, exams and research skills), opened in a new tab.
@@ -521,90 +522,6 @@ async function library(body) {
     }
   });
   body.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('[data-open]')) location.hash = `#/read/${e.target.dataset.open}`; });
-}
-
-// ------------------------------------------------------------------ Vocabulary (SM-2 style review)
-export function schedule(w, grade) {
-  // grade: 0 again, 1 hard, 2 good, 3 easy
-  const next = { ...w };
-  if (grade === 0) { next.reps = 0; next.ivl = 0; next.ease = Math.max(1.3, (w.ease || 2.5) - 0.2); }
-  else {
-    next.reps = (w.reps || 0) + 1;
-    const ease = Math.max(1.3, (w.ease || 2.5) + [0, -0.15, 0, 0.15][grade]);
-    next.ease = ease;
-    if (next.reps === 1) next.ivl = grade === 3 ? 3 : 1;
-    else if (next.reps === 2) next.ivl = grade === 1 ? 3 : grade === 3 ? 8 : 6;
-    else next.ivl = Math.round((w.ivl || 1) * (grade === 1 ? 1.2 : grade === 3 ? ease * 1.3 : ease));
-  }
-  const d = new Date();
-  d.setDate(d.getDate() + next.ivl);
-  next.due = today(d);
-  return next;
-}
-
-async function vocab(body) {
-  const words = (await db.all('vocab')).sort((a, b) => b.at - a.at);
-  const due = words.filter((w) => w.due <= today());
-  if (!words.length) { body.innerHTML = `<div class="empty">${I.word}<p>No words yet. While reading, select a word and press <b>Word</b> or <b>Define</b>.</p></div>`; return; }
-  body.innerHTML = `<div class="toolbar">
-      <button class="btn primary" data-review ${due.length ? '' : 'disabled'}>${I.cards} Review ${due.length} due</button>
-      <input class="input" type="search" placeholder="Search words" data-vq aria-label="Search words">
-      <span class="grow"></span>
-      <button class="btn small" data-csv>${I.download} CSV</button>
-    </div>
-    <div id="review"></div>
-    <div class="list" id="words"></div>`;
-  const draw = (q = '') => {
-    const ql = q.toLowerCase();
-    $('#words', body).innerHTML = words.filter((w) => !ql || `${w.word} ${w.vi} ${w.en}`.toLowerCase().includes(ql)).map((w) => `
-      <div class="card item"><div class="body"><h4>${esc(w.word)} <span class="chip">${esc(w.pos || '')}</span></h4>
-        ${w.vi ? `<p class="vi" style="font-family:var(--serif)">${esc(w.vi)}</p>` : ''}${w.en ? `<p class="tiny muted">${esc(w.en)}</p>` : ''}
-        ${w.example ? `<p class="tiny"><i>${esc(w.example)}</i></p>` : ''}
-        <p class="tiny muted">${esc(w.docTitle || '')}${w.page ? ` · p. ${w.page}` : ''} · next review ${w.due <= today() ? 'today' : w.due}</p></div>
-        <button class="icon" data-delw="${w.id}" aria-label="Delete ${esc(w.word)}">${I.trash}</button></div>`).join('');
-  };
-  draw();
-  $('[data-vq]', body).addEventListener('input', (e) => draw(e.target.value));
-  body.addEventListener('click', async (e) => {
-    const d = e.target.closest('[data-delw]');
-    if (d) { await db.del('vocab', d.dataset.delw); words.splice(words.findIndex((w) => w.id === d.dataset.delw), 1); d.closest('.card').remove(); return; }
-    if (e.target.closest('[data-csv]')) {
-      const q = (s) => `"${String(s || '').replace(/"/g, '""')}"`;
-      download(`reading-studio-words-${today()}.csv`, `﻿word,part of speech,vietnamese,english,example,source\n${words.map((w) => [w.word, w.pos, w.vi, w.en, w.example, w.docTitle].map(q).join(',')).join('\n')}`, 'text/csv');
-      return;
-    }
-    if (e.target.closest('[data-review]')) review(body, due.slice(0, 40));
-  });
-}
-
-function review(body, queue) {
-  const box = $('#review', body);
-  let i = 0, shown = false;
-  const draw = () => {
-    if (i >= queue.length) { box.innerHTML = `<div class="card flash"><div class="word">Done for today</div><p class="muted">You reviewed ${queue.length} words.</p><button class="btn" data-backwords>Back to words</button></div>`; return; }
-    const w = queue[i];
-    box.innerHTML = `<div class="card flash" tabindex="-1">
-      <p class="tiny muted">${i + 1} / ${queue.length}</p>
-      <div class="word">${esc(w.word)}</div>
-      ${w.example ? `<p class="ctx">${esc(w.example)}</p>` : ''}
-      ${shown ? `<p class="vi" style="font-family:var(--serif);font-size:1.25rem">${esc(w.vi)}</p><p class="muted">${esc(w.en)}</p>
-        <div class="grade"><button class="btn" data-g="0">Again</button><button class="btn" data-g="1">Hard</button><button class="btn primary" data-g="2">Good</button><button class="btn" data-g="3">Easy</button></div>`
-        : '<div class="grade"><button class="btn primary" data-showw>Show meaning</button></div>'}
-    </div>`;
-    box.scrollIntoView({ block: 'start', behavior: 'smooth' });
-  };
-  box.onclick = async (e) => {
-    if (e.target.closest('[data-backwords]')) { vocab(body); return; }
-    if (e.target.closest('[data-showw]')) { shown = true; draw(); return; }
-    const g = e.target.closest('[data-g]');
-    if (!g) return;
-    const grade = +g.dataset.g;
-    const next = schedule(queue[i], grade);
-    await db.put('vocab', next);
-    if (grade === 0) queue.push(next);
-    i++; shown = false; draw();
-  };
-  draw();
 }
 
 // ------------------------------------------------------------------ Reading list
