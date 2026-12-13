@@ -4,6 +4,7 @@ import { db, getSettings, setSetting } from './db.js';
 import { openPdf, allText, outline as pdfOutline, pdfjs } from './pdf.js';
 import { $, $$, esc, uid, debounce, toast, today, I, wordCount, keysDialog } from './util.js';
 import { Panel } from './panel.js';
+import { fetchDocFile } from './files.js';
 import { langName, langShort } from './langs.js';
 
 const COLORS = ['yellow', 'green', 'blue', 'pink'];
@@ -381,7 +382,8 @@ export class Reader {
         const text = await db.get('files', doc.id);
         this.view = new TextView(this, text || '');
       } else {
-        const blob = await db.get('files', doc.id);
+        // No file on this device: download it from the account when it is saved there (added on another device).
+        const blob = (await db.get('files', doc.id)) || (await fetchDocFile(doc).catch(() => null));
         if (!blob) throw new Error('missing');
         const pdf = await openPdf(new Uint8Array(await blob.arrayBuffer()));
         this.view = new PdfView(this, pdf);

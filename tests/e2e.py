@@ -31,6 +31,9 @@ with sync_playwright() as p:
     page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
     page.route("**/functions/v1/reading-ai", handle_ai)
     page.route("https://api.openalex.org/**", handle_oa)
+    # Library sync and PDF storage are tested in e2e_progress.py / e2e_files.py; here they just answer.
+    page.route("**/rest/v1/reading_sync**", lambda r: r.fulfill(status=200, content_type="application/json", headers={"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*"}, body="[]"))
+    page.route("**/storage/v1/object/**", lambda r: r.fulfill(status=200, content_type="application/json", headers={"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*"}, body="{}"))
     page.goto(BASE)
     page.evaluate("""localStorage.setItem('rs.account', JSON.stringify({access:'a.b.c',refresh:'r',expires:Date.now()+36e5,userId:'u1'}))""")
     page.reload()

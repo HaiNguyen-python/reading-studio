@@ -1,14 +1,15 @@
 // Copies the reader's library to their HaiEduTech account, so notes, highlights, words, the reading list and
 // reading time follow them to another device (table public.reading_sync, one row per item, Row Level Security:
-// each account only sees its own rows). PDF files are NOT uploaded: on a new device a document shows
-// "open the PDF again" and its notes come back when the same file is opened. Pasted articles (up to 150,000
-// characters) do travel, because they are only text.
+// each account only sees its own rows). PDF files (up to 50 MB) go to the account's private file storage
+// (files.js), so on another device a document downloads its PDF when it is opened. Pasted articles (up to
+// 150,000 characters) travel inside the library rows, because they are only text.
 //
 // Every local change is stamped with _mt (db.js). A sync sends what changed since the last one, then takes what
 // changed on the server; for each item the newer copy wins. Reading time is kept per device and added up.
 import { account, DB } from './account.js';
 import { db, onLocalChange } from './db.js';
 import { debounce } from './util.js';
+import { uploadPending } from './files.js';
 
 const KINDS = { docs: 'doc', notes: 'note', vocab: 'vocab', list: 'list', days: 'day' };
 const STORE_OF = Object.fromEntries(Object.entries(KINDS).map(([s, k]) => [k, s]));
@@ -161,6 +162,8 @@ async function run() {
     syncState.status = 'ok';
     syncState.at = Date.now();
     syncState.error = '';
+    // Then copy new PDFs to the account in the background (each upload marks the doc, which syncs again later).
+    uploadPending().catch(() => {});
   } catch (e) {
     syncState.status = e.code === 'signin' ? 'off' : e.code === 'missing' ? 'unavailable' : 'error';
     syncState.error = e.message;

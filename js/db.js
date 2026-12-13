@@ -1,10 +1,11 @@
 // Everything the reader keeps (PDF files, notes, words, reading time) lives in this browser's IndexedDB.
-// Nothing is uploaded; "Backup" in Settings exports it as one JSON file (PDF files excluded).
+// When the reader is signed in, sync.js and files.js also keep a copy in their HaiEduTech account;
+// "Backup" in Settings exports the library as one JSON file (PDF files excluded).
 
 const NAME = 'reading-studio';
 const VERSION = 1;
 const STORES = {
-  docs: { keyPath: 'id' }, // { id, kind: 'pdf'|'text', title, author, pages, size, addedAt, openedAt, lastPage, maxPage, seconds, cover }
+  docs: { keyPath: 'id' }, // { id, kind: 'pdf'|'text', title, author, pages, size, addedAt, openedAt, lastPage, maxPage, seconds, cover, cloud }
   files: null, // docId -> Blob (pdf) or string (text)
   texts: null, // docId -> string[] (text of each page)
   notes: { keyPath: 'id', index: 'docId' }, // { id, docId, kind: 'highlight'|'note', page, color, text, note, tr, rects, quote, at }

@@ -7,6 +7,7 @@ import { $, $$, esc, uid, toast, ago, minutes, download, today, I, wordCount, ke
 import { fmtTime } from './reader.js';
 import { langOptions, langName } from './langs.js';
 import { syncState, syncNow } from './sync.js';
+import { inCloud, fetchDocFile, removeCloudFile, MAX_CLOUD } from './files.js';
 
 const TABS = [['library', 'Library'], ['vocab', 'Vocabulary'], ['list', 'Reading list'], ['progress', 'Progress']];
 // The HaiEduTech bookstore (books with audio for English, exams and research skills), opened in a new tab.
@@ -80,7 +81,7 @@ function hero(signed) {
       </div>
       <ul class="trust">
         <li>${I.check} Free to read and take notes</li>
-        <li>${I.check} Files stay on your device</li>
+        <li>${I.check} ${signed ? 'Your PDFs open on all your devices' : 'Files stay on your device'}</li>
         <li>${I.check} ${signed ? 'AI tools on · library saved to your account' : 'Sign in with Google or HaiEduTech to save your progress'}</li>
       </ul>
     </div>
@@ -146,8 +147,8 @@ export function signInDialog() {
       <p class="muted tiny" style="margin:0">One account for all HaiEduTech sites: haiedutech.com, Reading Studio, Game Club, Code Lab and Cosmo's Space Trip.</p></div></div>
     <button class="btn lg google" data-signin="google">${I.google} Continue with Google</button>
     <button class="btn lg" data-signin>${I.user} HaiEduTech account (email)</button>
-    <ul class="trust" style="margin:4px 0 0"><li>${I.check} AI tools: translation, summaries, questions</li><li>${I.check} Notes, words, reading list and reading hours saved to your account</li><li>${I.check} Continue on any device</li></ul>
-    <p class="tiny muted" style="margin:0">PDF files stay on your device. <a href="privacy.html" target="_blank">Privacy</a></p>
+    <ul class="trust" style="margin:4px 0 0"><li>${I.check} AI tools: translation, summaries, questions</li><li>${I.check} Notes, words, reading list and reading hours saved to your account</li><li>${I.check} Your PDFs (up to 50 MB each) open on your other devices</li></ul>
+    <p class="tiny muted" style="margin:0">Only you can see your files. <a href="privacy.html" target="_blank">Privacy</a></p>
     <div class="row"><button class="btn quiet" data-close>Not now</button></div></div>`;
   document.body.append(d);
   d.addEventListener('close', () => d.remove());
@@ -464,7 +465,9 @@ async function library(body) {
           <h3>${esc(d.title)}</h3>
           <div class="meta">${d.author ? `<span>${esc(d.author.slice(0, 40))}</span>` : ''}<span>${d.kind === 'pdf' ? `${d.pages} pages` : 'Article'}</span>${d.seconds ? `<span>${fmtTime(d.seconds)} read</span>` : ''}${isFinished(d) ? '<span class="chip ok">Finished</span>' : ''}</div>
           <div class="prog"><div class="bar" title="${(d.readPages || []).length} of ${d.pages || 1} ${d.kind === 'pdf' ? 'pages' : 'parts'} read"><i style="width:${pct}%"></i></div><span>${pct}%</span></div>
-          ${d.missing ? '<span class="chip warn">File missing: open the PDF again</span>' : ''}
+          ${d.missing ? (inCloud(d) ? '<span class="chip ok">In your account: tap to open</span>'
+            : d.cloud && !account.signedIn() ? '<span class="chip warn">Sign in to open this PDF</span>'
+            : '<span class="chip warn">File missing: open the PDF again</span>') : ''}
         </div>
         <button class="icon menu" data-del="${d.id}" title="Remove from library" aria-label="Remove ${esc(d.title)}">${I.trash}</button>
       </article>`;
@@ -490,6 +493,7 @@ async function library(body) {
         return;
       }
       await db.delDoc(doc.id);
+      removeCloudFile(doc);
       docs.splice(docs.indexOf(doc), 1);
       card.remove();
       toast('Removed from your library');
@@ -498,7 +502,21 @@ async function library(body) {
     const open = e.target.closest('[data-open]');
     if (open) {
       const doc = docs.find((d) => d.id === open.dataset.open);
-      if (doc && doc.missing) { toast('Open the same PDF file again to reconnect it.'); $('#file').click(); return; }
+      if (doc && doc.missing) {
+        // Saved in the account (added on another device): download it once, then open it.
+        if (inCloud(doc)) {
+          showBusy(`Downloading ${doc.title.slice(0, 60)}…`);
+          let blob = null;
+          try { blob = await fetchDocFile(doc); } catch { blob = null; } finally { hideBusy(); }
+          if (blob) { location.hash = `#/read/${doc.id}`; return; }
+          toast('Could not download this PDF. Check your connection and try again.', 4000);
+          return;
+        }
+        if (doc.cloud && !account.signedIn()) { toast('Sign in to open the PDFs saved in your account.', 4000); signInDialog(); return; }
+        toast(doc.size > MAX_CLOUD ? 'This PDF is larger than 50 MB, so it stays on the device where you added it. Open the same file again here.' : 'Open the same PDF file again to reconnect it.', 5000);
+        $('#file').click();
+        return;
+      }
       location.hash = `#/read/${open.dataset.open}`;
     }
   });

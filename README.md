@@ -11,7 +11,9 @@ A PDF reader for research reading and academic reading skills, by HaiEduTech.
 - Related reading from OpenAlex, reading list, APA 7 references.
 - Reading time, daily goal and streak.
 
-Everything is stored in the browser (IndexedDB). AI tools call the HaiEduTech Edge Function `reading-ai`
+Everything is stored in the browser (IndexedDB). When the reader is signed in, the library syncs to the account
+(table `reading_sync`) and PDFs up to 50 MB go to the private Storage bucket `reading-files` (`<user id>/<doc id>.pdf`,
+haiedutech repo migration `0064_reading_files_storage.sql`), so they open on the reader's other devices (`js/files.js`). AI tools call the HaiEduTech Edge Function `reading-ai`
 (in the haiedutech repo: `supabase/functions/reading-ai`, migration `20261209120000_reading_ai_usage.sql`) and need a
 HaiEduTech account (single sign-on through haiedutech.com/sso).
 
