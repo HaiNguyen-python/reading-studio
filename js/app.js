@@ -12,7 +12,8 @@ import { toast } from './util.js';
 const root = document.getElementById('app');
 let reader = null;
 
-async function route() {
+// keep: redraw the same screen in place (after a sync), keeping the scroll position.
+async function route({ keep = false } = {}) {
   const parts = location.hash.replace(/^#\/?/, '').split('/');
   if (parts[0] === 'read' && parts[1]) {
     if (reader && reader.docId === parts[1]) return;
@@ -24,8 +25,9 @@ async function route() {
   if (reader) { const r = reader; reader = null; await r.tick(true).catch(() => {}); await r.savePosition().catch(() => {}); r.destroy(); }
   document.title = 'Reading Studio · HaiEduTech';
   const tab = ['vocab', 'list', 'progress'].includes(parts[0]) ? parts[0] : 'library';
+  const y = window.scrollY;
   await renderHome(root, tab);
-  window.scrollTo(0, 0);
+  window.scrollTo(0, keep ? y : 0);
 }
 
 async function start() {
@@ -39,10 +41,19 @@ async function start() {
   await route();
 
   // Library copy in the reader's account: refresh the home screen when another device's changes arrive.
-  onSync((st, pulled) => {
+  // Changes from another device redraw the home screen only when they touch what it shows, and never while the
+  // reader is busy on it (a flashcard review or game, an edit form, typing, an open dialog). The redraw keeps the
+  // scroll position. Otherwise only the counts in the header are updated.
+  const SHOWS = { library: ['docs', 'list'], vocab: ['vocab'], list: ['list'], progress: ['days', 'docs', 'vocab', 'notes'] };
+  onSync((st, pulled, stores = []) => {
     const el = document.querySelector('[data-syncstate]');
     if (el) el.textContent = syncLabel();
-    if (pulled && !reader && !document.querySelector('dialog[open]')) route();
+    if (!pulled || reader) return;
+    const tab = location.hash.replace(/^#\/?/, '').split('/')[0] || 'library';
+    const busy = document.querySelector('dialog[open], #review > *, .vedit:not([hidden])')
+      || (document.activeElement && document.activeElement.matches('input, textarea, select'));
+    if ((SHOWS[tab] || []).some((s) => stores.includes(s)) && !busy) route({ keep: true });
+    else document.dispatchEvent(new Event('vocab-changed'));
   });
   startSync();
 

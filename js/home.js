@@ -124,7 +124,7 @@ function features() {
   </section>`;
 }
 
-async function counts(root) {
+async function counts(root = document) {
   const [docs, words, list] = await Promise.all([db.all('docs'), db.all('vocab'), db.all('list')]);
   const due = words.filter((w) => w.due <= today()).length;
   const set = (id, v) => { const el = $(`[data-count="${id}"]`, root); if (el) el.textContent = v || ''; };
@@ -132,6 +132,8 @@ async function counts(root) {
   set('vocab', due ? `${due} due` : words.length);
   set('list', list.length);
 }
+
+document.addEventListener('vocab-changed', () => counts().catch(() => {}));
 
 export function syncLabel() {
   const st = syncState.status;

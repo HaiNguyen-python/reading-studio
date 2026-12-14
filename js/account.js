@@ -34,12 +34,15 @@ const listeners = [];
 const changed = () => listeners.forEach((f) => { try { f(); } catch { /* ignore */ } });
 
 function keep(s) {
+  const before = (load() || {}).userId || '';
   store.set(KEY, s ? JSON.stringify(s) : null);
   // Only ever SET the shared marker: signing out here does not sign the student out of other HaiEduTech sites.
   if (s && onHaiEduTech) {
     try { document.cookie = `${MARKER}=1; Domain=.haiedutech.com; Path=/; Secure; SameSite=Lax; Max-Age=${60 * 60 * 24 * 400}`; } catch { /* blocked */ }
   }
-  changed();
+  // Only a sign-in, sign-out or a switch of account is a change. A new access token every hour is not:
+  // it used to redraw the page and throw the reader back to the top.
+  if (((s && s.userId) || '') !== before || !s !== !before) changed();
 }
 const fromAuth = (j, old) => ({
   access: j.access_token, refresh: j.refresh_token, expires: Date.now() + (j.expires_in || 3600) * 1000,

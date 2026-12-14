@@ -20,7 +20,8 @@ const BATCH = 150;
 export const syncState = { status: 'off', at: 0, error: '' };
 const listeners = [];
 export const onSync = (f) => listeners.push(f);
-const emit = (pulled = 0) => listeners.forEach((f) => { try { f(syncState, pulled); } catch { /* ignore */ } });
+// Listeners get the number of items that changed on this device and the stores they are in (e.g. ['vocab']).
+const emit = (pulled = 0, stores = []) => listeners.forEach((f) => { try { f(syncState, pulled, stores); } catch { /* ignore */ } });
 
 async function kv(key, value) {
   if (value === undefined) return db.get('kv', key).catch(() => null);
@@ -86,7 +87,10 @@ async function apply(row, dev, lastPush) {
   if (!store) return false;
   if (store === 'days') {
     if (row.item_id.endsWith(`@${dev}`)) return false;
-    if (row.deleted) { await db.del('days', row.item_id, { raw: true }); return true; }
+    const mine = await db.get('days', row.item_id);
+    if (row.deleted) { if (!mine) return false; await db.del('days', row.item_id, { raw: true }); return true; }
+    // Already here: the pull looks 2 minutes back, so the same row comes again and must not count as a change.
+    if (mine && mine._pulled === row.data._mt) return false;
     await db.put('days', { ...row.data, day: row.item_id, _pulled: row.data._mt }, undefined, { raw: true });
     return true;
   }
@@ -128,6 +132,7 @@ async function run() {
   syncState.status = 'syncing';
   emit();
   let pulled = 0;
+  const stores = new Set();
   try {
     const dev = await deviceId();
     const user = account.userId();
@@ -151,7 +156,7 @@ async function run() {
       let path = `reading_sync?${q}`;
       if (cursor) path += `&updated_at=gt.${encodeURIComponent(cursor)}`;
       const got = (await rest(path)) || [];
-      for (const row of got) if (await apply(row, dev, meta.push)) pulled++;
+      for (const row of got) if (await apply(row, dev, meta.push)) { pulled++; stores.add(STORE_OF[row.kind]); }
       if (got.length) { cursor = got[got.length - 1].updated_at; if (!meta.pull || cursor > meta.pull) meta.pull = cursor; }
       if (got.length < 500) break;
     }
@@ -168,7 +173,7 @@ async function run() {
     syncState.status = e.code === 'signin' ? 'off' : e.code === 'missing' ? 'unavailable' : 'error';
     syncState.error = e.message;
   }
-  emit(pulled);
+  emit(pulled, [...stores]);
 }
 
 let started = false;

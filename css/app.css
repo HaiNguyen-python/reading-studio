@@ -500,7 +500,7 @@ dialog.signin { width: min(460px, calc(100vw - 32px)); }
 .vedit label { display: grid; gap: 3px; color: var(--ink-2); }
 .vgap { display: inline-block; min-width: 5.5em; border-bottom: 2px solid var(--accent); margin: 0 .2em; vertical-align: baseline; height: 1em; }
 .vctx { font-size: 1.12rem; font-style: normal; color: var(--ink); line-height: 1.6; }
-.flash .grade .btn:has(small) { flex-direction: column; gap: 0; line-height: 1.15; min-width: 76px; }
+.flash .grade .btn:has(small) { flex-direction: column; gap: 1px; line-height: 1.15; min-width: 76px; height: auto; min-height: 44px; padding-top: 6px; padding-bottom: 6px; }
 .flash .grade .btn small { display: block; font-size: .72em; opacity: .75; font-weight: 500; }
 .vgame { text-align: center; }
 .vchoices { max-width: 440px; margin: 16px auto 0; text-align: left; }

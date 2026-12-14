@@ -4,6 +4,9 @@
 import { db } from './db.js';
 import { $, esc, toast, download, today, I } from './util.js';
 
+// Tells the page header to update the "N due" count after a review.
+const countsChanged = () => document.dispatchEvent(new Event('vocab-changed'));
+
 // ------------------------------------------------------------------ Scheduling
 /** Next review of a word after a flashcard grade: 0 again, 1 hard, 2 good, 3 easy. */
 export function schedule(w, grade) {
@@ -209,7 +212,15 @@ export async function vocab(body) {
   };
   draw();
   // Pronunciation for words saved before IPA existed (or on another device); redraws once it is in.
-  fillIpa(words).then((n) => { if (n && body.isConnected && $('#words', body)) draw(); }).catch(() => {});
+  // Added into the cards in place (no redraw), so an open edit form or the reading position is not disturbed.
+  fillIpa(words).then((n) => {
+    if (!n || !body.isConnected) return;
+    for (const el of body.querySelectorAll('.vword[data-wid]')) {
+      const w = words.find((x) => x.id === el.dataset.wid);
+      const h = el.querySelector('h4');
+      if (w && w.ipa && h && !h.querySelector('.vipa')) h.firstChild.after(document.createRange().createContextualFragment(` ${ipaHtml(w)}`));
+    }
+  }).catch(() => {});
 
   // Handlers are assigned (not added) so coming back from a game does not stack them.
   $('[data-vq]', body).oninput = (e) => { view.q = e.target.value; draw(); };
@@ -225,7 +236,7 @@ export async function vocab(body) {
     if (w && e.target.closest('[data-say]')) { speak(w.word); return; }
     if (w && e.target.closest('[data-delw]')) {
       if (!confirmDelete(el)) return;
-      await db.del('vocab', w.id); words.splice(words.indexOf(w), 1); el.remove(); toast(`Deleted “${w.word}”`); return;
+      await db.del('vocab', w.id); words.splice(words.indexOf(w), 1); el.remove(); countsChanged(); toast(`Deleted “${w.word}”`); return;
     }
     if (w && e.target.closest('[data-editw]')) { editForm(el, w); return; }
     if (w && e.target.closest('[data-savew]')) {
@@ -323,6 +334,7 @@ function flashcards(body, queue, back) {
     const w = queue[i];
     const next = schedule(w, g);
     await db.put('vocab', next);
+    countsChanged();
     done.add(w.id);
     if (g === 0) queue.push(next); // comes back at the end of this session
     i++; open = false; draw();
@@ -432,7 +444,7 @@ function practice(body, mode, set, all, back) {
     else {
       missed.push(w);
       // A missed word comes back in today's flashcard review.
-      if (w.due > today()) { w.due = today(); await db.put('vocab', w); }
+      if (w.due > today()) { w.due = today(); await db.put('vocab', w); countsChanged(); }
     }
   };
   const finish = () => {
