@@ -7,7 +7,7 @@ import { $, $$, esc, uid, toast, ago, minutes, download, today, I, wordCount, ke
 import { fmtTime } from './reader.js';
 import { langOptions, langName } from './langs.js';
 import { syncState, syncNow } from './sync.js';
-import { inCloud, fetchDocFile, removeCloudFile, MAX_CLOUD } from './files.js';
+import { inCloud, fetchDocFile, removeCloudFile, MAX_CLOUD, onUpload } from './files.js';
 import { vocab } from './vocab.js';
 
 const TABS = [['library', 'Library'], ['vocab', 'Vocabulary'], ['list', 'Reading list'], ['progress', 'Progress']];
@@ -150,7 +150,7 @@ export function signInDialog() {
       <p class="muted tiny" style="margin:0">One account for all HaiEduTech sites: haiedutech.com, Reading Studio, Game Club, Code Lab and Cosmo's Space Trip.</p></div></div>
     <button class="btn lg google" data-signin="google">${I.google} Continue with Google</button>
     <button class="btn lg" data-signin>${I.user} HaiEduTech account (email)</button>
-    <ul class="trust" style="margin:4px 0 0"><li>${I.check} AI tools: translation, summaries, questions</li><li>${I.check} Notes, words, reading list and reading hours saved to your account</li><li>${I.check} Your PDFs (up to 50 MB each) open on your other devices</li></ul>
+    <ul class="trust" style="margin:4px 0 0"><li>${I.check} AI tools: translation, summaries, questions</li><li>${I.check} Notes, words, reading list and reading hours saved to your account</li><li>${I.check} Your PDFs (up to 200 MB each) open on your other devices</li></ul>
     <p class="tiny muted" style="margin:0">Only you can see your files. <a href="privacy.html" target="_blank">Privacy</a></p>
     <div class="row"><button class="btn quiet" data-close>Not now</button></div></div>`;
   document.body.append(d);
@@ -219,6 +219,14 @@ const currentTab = () => (location.hash.replace(/^#\/?/, '').split('/')[0] || 'l
 
 // ------------------------------------------------------------------ adding documents
 let busy = null;
+/** Whether a PDF on this device is saved in the account, so it opens on the reader's other devices. */
+function cloudChip(d) {
+  if (d.kind !== 'pdf' || !account.signedIn()) return '';
+  if (inCloud(d)) return '<span class="chip ok" title="Opens on your other devices">Saved to your account</span>';
+  if ((d.size || 0) > MAX_CLOUD) return '<span class="chip warn">Over 200 MB: stays on this device</span>';
+  return `<span class="chip" data-up="${d.id}">Saving to your account…</span>`;
+}
+
 function showBusy(msg) {
   if (!busy) { busy = document.createElement('div'); busy.className = 'toast'; document.body.append(busy); }
   busy.innerHTML = `<span class="loading" style="color:#fff"><span class="spin"></span>${esc(msg)}</span>`;
@@ -470,13 +478,23 @@ async function library(body) {
           <div class="prog"><div class="bar" title="${(d.readPages || []).length} of ${d.pages || 1} ${d.kind === 'pdf' ? 'pages' : 'parts'} read"><i style="width:${pct}%"></i></div><span>${pct}%</span></div>
           ${d.missing ? (inCloud(d) ? '<span class="chip ok">In your account: tap to open</span>'
             : d.cloud && !account.signedIn() ? '<span class="chip warn">Sign in to open this PDF</span>'
-            : '<span class="chip warn">File missing: open the PDF again</span>') : ''}
+            : account.signedIn() && d.kind === 'pdf' && (d.size || 0) <= MAX_CLOUD ? '<span class="chip warn">Not in your account yet: open Reading Studio on the device where you added it</span>'
+            : '<span class="chip warn">File missing: open the PDF again</span>') : cloudChip(d)}
         </div>
         <button class="icon menu" data-del="${d.id}" title="Remove from library" aria-label="Remove ${esc(d.title)}">${I.trash}</button>
       </article>`;
     }).join('') || '<p class="muted">No documents match.</p>';
   };
   draw();
+  // Upload progress of big PDFs, shown on their cards while this page is open.
+  onUpload((doc, done, total) => {
+    if (!body.isConnected) return false;
+    const chip = body.querySelector(`[data-up="${doc.id}"]`);
+    if (!chip) return true;
+    if (done < 0) { chip.className = 'chip warn'; chip.textContent = 'Not saved to your account yet: will try again'; return; }
+    if (done >= total) { chip.className = 'chip ok'; chip.textContent = 'Saved to your account'; const d = docs.find((x) => x.id === doc.id); if (d) d.cloud = account.userId(); return; }
+    chip.className = 'chip'; chip.textContent = `Saving to your account… ${Math.round((done / total) * 100)}%`;
+  });
   renderSuggestions($('#suggest', body), docs);
   $('[data-libq]', body).addEventListener('input', (e) => { q = e.target.value; draw(); });
   $('[data-sort]', body).addEventListener('change', (e) => { sort = e.target.value; try { localStorage.setItem('rs.sort', sort); } catch { /* private mode */ } draw(); });
@@ -508,15 +526,20 @@ async function library(body) {
       if (doc && doc.missing) {
         // Saved in the account (added on another device): download it once, then open it.
         if (inCloud(doc)) {
-          showBusy(`Downloading ${doc.title.slice(0, 60)}…`);
+          const mb = doc.size ? ` (${Math.round(doc.size / 1048576)} MB)` : '';
+          showBusy(`Downloading ${doc.title.slice(0, 50)}${mb}…`);
           let blob = null;
-          try { blob = await fetchDocFile(doc); } catch { blob = null; } finally { hideBusy(); }
+          try {
+            blob = await fetchDocFile(doc, (n, total) => { if (total > 1) showBusy(`Downloading ${doc.title.slice(0, 50)}${mb}… ${Math.round((n / total) * 100)}%`); });
+          } catch { blob = null; } finally { hideBusy(); }
           if (blob) { location.hash = `#/read/${doc.id}`; return; }
           toast('Could not download this PDF. Check your connection and try again.', 4000);
           return;
         }
         if (doc.cloud && !account.signedIn()) { toast('Sign in to open the PDFs saved in your account.', 4000); signInDialog(); return; }
-        toast(doc.size > MAX_CLOUD ? 'This PDF is larger than 50 MB, so it stays on the device where you added it. Open the same file again here.' : 'Open the same PDF file again to reconnect it.', 5000);
+        toast(doc.size > MAX_CLOUD ? 'This PDF is larger than 200 MB, so it stays on the device where you added it. Open the same file again here.'
+          : account.signedIn() ? 'This PDF is not in your account yet. Open Reading Studio on the device where you added it (signed in), and it is saved to your account by itself. Or open the same file here.'
+          : 'Open the same PDF file again to reconnect it.', 7000);
         $('#file').click();
         return;
       }

@@ -1,6 +1,6 @@
 // Copies the reader's library to their HaiEduTech account, so notes, highlights, words, the reading list and
 // reading time follow them to another device (table public.reading_sync, one row per item, Row Level Security:
-// each account only sees its own rows). PDF files (up to 50 MB) go to the account's private file storage
+// each account only sees its own rows). PDF files (up to 200 MB, in 25 MB parts) go to the account's private file storage
 // (files.js), so on another device a document downloads its PDF when it is opened. Pasted articles (up to
 // 150,000 characters) travel inside the library rows, because they are only text.
 //
