@@ -63,6 +63,9 @@ export async function renderHome(root, tab = 'library') {
     <input type="file" id="file" accept="application/pdf,.pdf,.txt,text/plain" multiple hidden>`;
   bindCommon(root, s);
   counts(root);
+  // On phones the tab row scrolls: keep the current tab (e.g. Cite, Progress) in view.
+  const onTab = $('.mobile-tabs .tab.on', root);
+  if (onTab && onTab.scrollIntoView) onTab.scrollIntoView({ block: 'nearest', inline: 'center' });
   const body = $('#tabbody', root);
   if (tab === 'library') await library(body);
   else if (tab === 'vocab') await vocab(body);

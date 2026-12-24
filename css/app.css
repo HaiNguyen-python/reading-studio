@@ -560,11 +560,16 @@ dialog.signin { width: min(460px, calc(100vw - 32px)); }
 
 /* Six sections in the header: keep it on one line (signed in it also holds the sync state and Sign out). */
 .topnav { flex-wrap: nowrap; white-space: nowrap; }
-.who { white-space: nowrap; }
-@media (max-width: 1360px) {
+@media (min-width: 921px) { .who { white-space: nowrap; } }
+/* The brand never wraps; the sections shrink first. */
+@media (min-width: 921px) { .top-in > .brand { flex: none; white-space: nowrap; } }
+@media (max-width: 1560px) {
   .topnav { margin-left: 10px; }
   .topnav a { padding: 7px 9px; font-size: .9rem; }
   .topnav .store-link span { display: none; }
   .topnav .store-link { padding-left: 10px; }
 }
-@media (max-width: 1180px) { .ai-on [data-syncstate] { display: none; } }
+@media (max-width: 1280px) { .ai-on [data-syncstate] { display: none; } }
+@media (max-width: 1080px) { .topnav .count { display: none; } }
+/* Phones: the section tabs scroll sideways; a fade at the right edge shows there is more. The current tab is scrolled into view by home.js. */
+@media (max-width: 920px) { .mobile-tabs { -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent); mask-image: linear-gradient(90deg, #000 85%, transparent); padding-right: 24px; } }
