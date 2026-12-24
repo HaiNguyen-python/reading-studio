@@ -1,9 +1,11 @@
 // Tool panel of the reader: Assistant (translate, explain, summarize, ask), Notes, Learn (vocabulary,
-// comprehension questions, summary practice) and Related (scholarly search with OpenAlex).
+// comprehension questions, summary practice), Related (scholarly search with OpenAlex) and Cite (citation details,
+// references and in-text citations in six styles, BibTeX / RIS export).
 import { ai, aiMessage, freeDefine, freeTranslate, usage } from './ai.js';
 import { account } from './account.js';
 import { db, getSettings, setSetting } from './db.js';
-import { searchWorks, apa } from './related.js';
+import { searchWorks } from './related.js';
+import { STYLES, TYPES, complete, findDoi, findIsbn, fromDoc, fromPaper, inText, lookupDoi, nameLine, printedPage, reference, referenceHtml, splitName, toBibTeX, toCSL, toRIS } from './cite.js';
 import { $, $$, esc, uid, toast, paras, debounce, download, fileSafe, I, today } from './util.js';
 import { langName, langShort, langOptions, dirAttr } from './langs.js';
 
@@ -12,6 +14,7 @@ const TABS = [
   ['notes', 'Notes', I.note],
   ['learn', 'Learn', I.word],
   ['related', 'Related', I.globe],
+  ['cite', 'Cite', I.quote],
 ];
 const langLabels = (target) => ({ en: 'EN', vi: langShort(target), both: `EN + ${langShort(target)}` });
 
@@ -32,6 +35,8 @@ export class Panel {
   async mount() {
     this.s = await getSettings();
     this.tab = TABS.some((t) => t[0] === this.s.panel) ? this.s.panel : 'assistant';
+    // "Add details" on the Cite page opens the reader straight on the Cite tab.
+    try { if (sessionStorage.getItem('rs.openTab') === 'cite') { this.tab = 'cite'; sessionStorage.removeItem('rs.openTab'); } } catch { /* ignore */ }
     this.el.innerHTML = `
       <div class="grab"></div>
       <nav class="ttabs" role="tablist">${TABS.map(([id, label, icon]) => `<button class="tab" role="tab" data-tab="${id}">${icon}<span>${label}</span>${id === 'notes' ? '<span class="count"></span>' : ''}</button>`).join('')}
@@ -60,6 +65,7 @@ export class Panel {
     else if (tab === 'notes') this.renderNotes(focusId);
     else if (tab === 'learn') this.renderLearn();
     else if (tab === 'related') this.renderRelated();
+    else if (tab === 'cite') this.renderCite();
   }
 
   pageChanged() {
@@ -480,14 +486,20 @@ export class Panel {
     const d = this.r.doc;
     const pg = d.kind === 'pdf' ? 'p.' : 'part';
     const notes = this.r.notes.slice().sort((a, b) => a.page - b.page || a.at - b.at);
+    // With citation details, every quote carries its in-text citation (printed page numbers) and the reference
+    // heads the file, ready to paste into a paper.
+    const m = d.meta && complete(d.meta) ? d.meta : null;
+    const style = this.s.citeStyle || 'apa';
+    const cite = (page) => (m ? ` ${inText(m, style, { page: d.kind === 'pdf' ? printedPage(m, page) : '' })}` : '');
     const md = [
       `# ${d.title}`,
       d.author ? `*${d.author}*` : '',
+      m ? `\n**Reference (${STYLES.find((x) => x[0] === style)[1]}):** ${reference(m, style)}\n` : '',
       `Reading notes from HaiEduTech Reading Studio, ${new Date().toLocaleDateString()}.`,
       '',
       ...notes.map((n) => {
         const lines = [];
-        if (n.text) lines.push(`- **${pg} ${n.page}** (${n.kind === 'note' ? 'note' : n.color}): "${n.text.replace(/\s+/g, ' ')}"`);
+        if (n.text) lines.push(`- **${pg} ${n.page}** (${n.kind === 'note' ? 'note' : n.color}): "${n.text.replace(/\s+/g, ' ')}"${cite(n.page)}`);
         else lines.push(`- **${pg} ${n.page}** (note)`);
         if (n.note) lines.push(...n.note.split('\n').map((l, i) => (i === 0 ? `  - Note: ${l}` : `    ${l}`)));
         if (n.tr) lines.push(`  - ${langName(this.s.target)}: ${n.tr.replace(/\s+/g, ' ')}`);
@@ -702,13 +714,147 @@ export class Panel {
             ${p.pdf ? `<a class="btn small" href="${esc(p.pdf)}" target="_blank" rel="noopener">${I.download} Free PDF</a>` : ''}
             ${p.url ? `<a class="btn small quiet" href="${esc(p.url)}" target="_blank" rel="noopener">${I.external} Open</a>` : ''}
             <button class="btn small ${saved.has(p.id) ? '' : 'primary'}" data-savepaper="${i}" ${saved.has(p.id) ? 'disabled' : ''}>${saved.has(p.id) ? `${I.check} In reading list` : `${I.plus} Reading list`}</button>
-            <button class="btn small quiet" data-cite="${i}" title="Copy APA 7 reference">${I.copy} APA</button>
+            <button class="btn small quiet" data-cite="${i}" title="Copy the reference in your citation style">${I.quote} Cite</button>
           </div>
         </div>`).join('')}`
       : '<p class="muted">No works found. Try fewer or different words.</p>';
   }
 
   // ------------------------------------------------------------ events
+  // ------------------------------------------------------------ Cite
+  /** The document's citation details: saved ones, or a start from its title and author. */
+  citeMeta() { return this.r.doc.meta || fromDoc(this.r.doc); }
+
+  /** The page number to cite for the current page (the printed number when a page offset is set). */
+  citePage(page = this.r.page) { return this.r.doc.kind === 'pdf' ? printedPage(this.citeMeta(), page) : ''; }
+
+  renderCite() {
+    const d = this.r.doc;
+    const m = this.citeMeta();
+    const style = this.s.citeStyle || 'apa';
+    // Look for a DOI or ISBN on the first pages once, to offer filling in the details.
+    if (this.citeFound === undefined && !complete(d.meta)) {
+      this.citeFound = null;
+      this.r.getTexts().then((t) => {
+        const head = (t || []).slice(0, 3).join('\n');
+        this.citeFound = { doi: findDoi(head), isbn: findIsbn(head) };
+        if (this.tab === 'cite' && (this.citeFound.doi || this.citeFound.isbn)) this.renderCite();
+      }).catch(() => {});
+    }
+    const f = this.citeFound || {};
+    const v = (k) => esc(m[k] || '');
+    const pdf = d.kind === 'pdf';
+    this.body.innerHTML = `
+      ${complete(d.meta) ? '' : `<div class="res cite-hint"><div class="rh"><b>Citation details</b></div>
+        <p class="tiny">Add the author, year and title once, and every quote you copy and every note you export carries a correct citation.</p>
+        ${f.doi ? `<p class="tiny">DOI found in this document: <b>${esc(f.doi)}</b></p><button class="btn small primary" data-citedoi="${esc(f.doi)}">${I.sparkle} Fill in from this DOI</button>`
+          : '<p class="tiny muted">Paste the DOI below and press Look up to fill in everything at once.</p>'}</div>`}
+      <div class="toolbar" style="margin:0 0 10px">
+        <label class="muted tiny" for="cite-style">Style</label>
+        <select class="input sel" id="cite-style" data-citestyle style="width:auto">${STYLES.map(([k, l]) => `<option value="${k}" ${k === style ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      </div>
+      <div class="res cite-out" data-citeout>${this.citeOut(m, style)}</div>
+      <form class="citeform" data-citeform autocomplete="off">
+        <div class="cf2"><label>Type<select class="input" name="type">${TYPES.map(([k, l]) => `<option value="${k}" ${k === (m.type || 'article') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+          <label>Year<input class="input" name="year" value="${v('year')}" inputmode="numeric" placeholder="2024"></label></div>
+        <label>DOI<span class="cf-row"><input class="input" name="doi" value="${v('doi')}" placeholder="10.1000/xyz123"><button type="button" class="btn small" data-citedoi>${I.search} Look up</button></span></label>
+        <label>Title<textarea class="input" name="title" rows="2">${v('title')}</textarea></label>
+        <label>Authors <small class="muted">one per line: Family, Given</small><textarea class="input" name="authors" rows="3" placeholder="Karpicke, Jeffrey D.&#10;Blunt, Janell R.">${esc((m.authors || []).map(nameLine).join('\n'))}</textarea></label>
+        <label>${m.type === 'chapter' ? 'Book title' : m.type === 'conference' ? 'Conference / proceedings' : m.type === 'web' ? 'Website' : 'Journal'}<input class="input" name="container" value="${v('container')}"></label>
+        <div class="cf3"><label>Volume<input class="input" name="volume" value="${v('volume')}"></label><label>Issue<input class="input" name="issue" value="${v('issue')}"></label><label>Pages<input class="input" name="pages" value="${v('pages')}" placeholder="45–67"></label></div>
+        <div class="cf2"><label>Publisher<input class="input" name="publisher" value="${v('publisher')}"></label><label>Place<input class="input" name="place" value="${v('place')}"></label></div>
+        <div class="cf2"><label>Edition<input class="input" name="edition" value="${v('edition')}"></label><label>ISBN<input class="input" name="isbn" value="${v('isbn') || esc(f.isbn || '')}"></label></div>
+        <label>URL<input class="input" name="url" value="${v('url')}"></label>
+        ${pdf ? `<label>Printed page number of PDF page 1 <small class="muted">so quotes cite the journal's page numbers (e.g. 233)</small><input class="input" name="firstPage" type="number" value="${m.pageOffset ? Number(m.pageOffset) + 1 : ''}" placeholder="1"></label>` : ''}
+        <label>Tags <small class="muted">comma separated, to group your library</small><input class="input" name="tags" value="${esc((d.tags || []).join(', '))}" placeholder="thesis, chapter 2"></label>
+      </form>`;
+  }
+
+  citeOut(m, style) {
+    const page = this.citePage();
+    const ok = complete(m);
+    return `<div class="rh"><b>Reference</b><span class="grow"></span><button class="btn small" data-copycite="ref">${I.copy} Copy</button></div>
+      <p class="cite-ref">${referenceHtml(m, style)}</p>
+      <div class="rh" style="margin-top:10px"><b>In-text${page ? `, p. ${esc(page)}` : ''}</b></div>
+      <div class="cite-inline"><code>${esc(inText(m, style, { page }))}</code><button class="icon" data-copycite="paren" title="Copy" aria-label="Copy in-text citation">${I.copy}</button>
+        ${['ieee', 'vancouver'].includes(style) ? '' : `<code>${esc(inText(m, style, { page, narrative: true }))}</code><button class="icon" data-copycite="narr" title="Copy" aria-label="Copy narrative citation">${I.copy}</button>`}</div>
+      <div class="toolbar" style="margin:10px 0 0"><span class="muted tiny">Export</span>
+        <button class="btn small quiet" data-citeexp="bib">BibTeX</button><button class="btn small quiet" data-citeexp="ris">RIS</button><button class="btn small quiet" data-citeexp="csl">CSL-JSON</button></div>
+      <p class="tiny muted" style="margin:8px 0 0">${ok ? 'Check the reference against your style guide before you submit.' : 'Author, year and title are still missing.'} Zotero, Mendeley and EndNote open the BibTeX and RIS files.</p>`;
+  }
+
+  /** Read the form into the document's citation details and save them (called on every edit, debounced). */
+  saveCite = debounce(async () => {
+    const form = $('[data-citeform]', this.body);
+    if (!form) return;
+    const g = (k) => (form.elements[k] ? form.elements[k].value.trim() : '');
+    const first = Number(g('firstPage'));
+    const meta = {
+      type: g('type') || 'article', title: g('title'), authors: g('authors').split('\n').map(splitName).filter(Boolean),
+      year: g('year'), container: g('container'), volume: g('volume'), issue: g('issue'), pages: g('pages'),
+      publisher: g('publisher'), place: g('place'), edition: g('edition'), isbn: g('isbn'), doi: g('doi').replace(/^https?:\/\/(dx\.)?doi\.org\//i, ''), url: g('url'),
+      pageOffset: first > 1 ? first - 1 : 0,
+    };
+    const tags = [...new Set(g('tags').split(',').map((x) => x.trim()).filter(Boolean))].slice(0, 20);
+    await this.storeCite(meta, tags);
+    const out = $('[data-citeout]', this.body);
+    if (out) out.innerHTML = this.citeOut(meta, this.s.citeStyle || 'apa');
+  }, 350);
+
+  async storeCite(meta, tags) {
+    const doc = await db.get('docs', this.r.doc.id);
+    if (!doc) return;
+    doc.meta = meta;
+    if (tags) doc.tags = tags;
+    // The library card shows the authors once they are known.
+    if (meta.authors.length && (!doc.author || doc.authorFromMeta)) { doc.author = meta.authors.map((a) => a.family).slice(0, 3).join(', ') + (meta.authors.length > 3 ? ' et al.' : ''); doc.authorFromMeta = true; }
+    await db.put('docs', doc);
+    this.r.doc.meta = meta;
+    if (tags) this.r.doc.tags = tags;
+  }
+
+  async citeClick(t) {
+    const look = t.closest('[data-citedoi]');
+    if (look) {
+      const form = $('[data-citeform]', this.body);
+      const doi = look.dataset.citedoi || (form && form.elements.doi.value);
+      if (!doi) { toast('Paste the DOI first'); return true; }
+      look.disabled = true;
+      try {
+        const m = await lookupDoi(doi);
+        const old = this.r.doc.meta || {};
+        await this.storeCite({ ...m, pageOffset: old.pageOffset || 0 }, this.r.doc.tags);
+        toast('Details filled in from Crossref. Check them once.');
+        this.renderCite();
+      } catch { toast('No details found for this DOI. Check it, or fill in the form by hand.', 4000); look.disabled = false; }
+      return true;
+    }
+    const cc = t.closest('[data-copycite]');
+    if (cc) {
+      const m = this.citeMeta();
+      const style = this.s.citeStyle || 'apa';
+      const page = this.citePage();
+      const text = cc.dataset.copycite === 'ref' ? reference(m, style) : inText(m, style, { page, narrative: cc.dataset.copycite === 'narr' });
+      if (cc.dataset.copycite === 'ref' && navigator.clipboard && window.ClipboardItem) {
+        // Rich copy keeps the italics when pasted into Word or Google Docs.
+        const html = `<p style="margin-left:0.5in;text-indent:-0.5in">${referenceHtml(m, style)}</p>`;
+        navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([text], { type: 'text/plain' }) })])
+          .then(() => toast('Reference copied'), () => navigator.clipboard.writeText(text).then(() => toast('Reference copied')));
+      } else navigator.clipboard.writeText(text).then(() => toast('Copied'), () => toast('Copy is blocked'));
+      return true;
+    }
+    const ex = t.closest('[data-citeexp]');
+    if (ex) {
+      const m = this.citeMeta();
+      const name = fileSafe(m.title || this.r.doc.title);
+      if (ex.dataset.citeexp === 'bib') download(`${name}.bib`, toBibTeX([m]), 'application/x-bibtex');
+      else if (ex.dataset.citeexp === 'ris') download(`${name}.ris`, toRIS([m]), 'application/x-research-info-systems');
+      else download(`${name}.json`, toCSL([m]), 'application/json');
+      return true;
+    }
+    return false;
+  }
+
   async click(e) {
     const t = e.target;
     const tab = t.closest('[data-tab]');
@@ -765,15 +911,20 @@ export class Panel {
     const sp = t.closest('[data-savepaper]');
     if (sp) {
       const p = this.relatedState.results.papers[+sp.dataset.savepaper];
-      await db.put('list', { ...p, status: 'to-read', at: Date.now(), fromDoc: this.r.doc.title });
+      await db.put('list', { ...p, meta: fromPaper(p), status: 'to-read', at: Date.now(), fromDoc: this.r.doc.title });
       sp.disabled = true; sp.classList.remove('primary'); sp.innerHTML = `${I.check} In reading list`;
       return;
     }
     const ci = t.closest('[data-cite]');
     if (ci) {
       const p = this.relatedState.results.papers[+ci.dataset.cite];
-      navigator.clipboard.writeText(apa(p)).then(() => toast('APA reference copied. Check it before you use it.'), () => toast('Copy is blocked'));
+      const st = this.s.citeStyle || 'apa';
+      navigator.clipboard.writeText(reference(fromPaper(p), st)).then(() => toast(`Reference copied (${STYLES.find((x) => x[0] === st)[1]}). Check it before you use it.`), () => toast('Copy is blocked'));
+      return;
     }
+
+    // cite
+    if (await this.citeClick(t)) return;
   }
 
   input(e) {
@@ -790,6 +941,8 @@ export class Panel {
       db.put('notes', n).then(() => { this.r.redraw(n); this.renderNotes(); });
     } else if (t.matches('[data-relsort]')) { this.relatedState.sort = t.value; this.relSearch(); }
     else if (t.matches('[data-reloa]')) { this.relatedState.oa = t.checked; this.relSearch(); }
+    else if (t.matches('[data-citestyle]')) { setSetting('citeStyle', t.value).then((s) => { this.s = s; this.renderCite(); }); }
+    else if (t.closest('[data-citeform]')) this.saveCite();
   }
 }
 

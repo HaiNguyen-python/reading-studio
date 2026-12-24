@@ -2,15 +2,16 @@
 import { account } from './account.js';
 import { db, getSettings, setSetting } from './db.js';
 import { openPdf, pdfInfo, coverImage, guessTitle } from './pdf.js';
-import { apa, searchWorks, topicsFor, worksById } from './related.js';
-import { $, $$, esc, uid, toast, ago, minutes, download, today, I, wordCount, keysDialog } from './util.js';
+import { searchWorks, topicsFor, worksById } from './related.js';
+import { STYLES, bibliography, complete, fromDoc, fromPaper, listRecord, lookupDoi, normDoi, parseReferences, reference, referenceHtml, styleName, toBibTeX, toCSL, toRIS } from './cite.js';
+import { $, $$, esc, uid, toast, ago, minutes, download, today, I, wordCount, keysDialog, debounce } from './util.js';
 import { fmtTime } from './reader.js';
 import { langOptions, langName } from './langs.js';
 import { syncState, syncNow } from './sync.js';
 import { inCloud, fetchDocFile, removeCloudFile, MAX_CLOUD, onUpload } from './files.js';
 import { vocab } from './vocab.js';
 
-const TABS = [['library', 'Library'], ['vocab', 'Vocabulary'], ['list', 'Reading list'], ['progress', 'Progress']];
+const TABS = [['library', 'Library'], ['vocab', 'Vocabulary'], ['list', 'Reading list'], ['cite', 'Cite'], ['progress', 'Progress']];
 // The HaiEduTech bookstore (books with audio for English, exams and research skills), opened in a new tab.
 const BOOKSTORE = 'https://haiedutech.com/books?utm_source=reading-studio&utm_medium=navbar';
 const storeLink = (cls = '') => `<a class="store-link ${cls}" href="${BOOKSTORE}" target="_blank" rel="noopener" title="Books from the HaiEduTech bookstore (opens in a new tab)">${I.book}<span>Bookstore</span></a>`;
@@ -66,6 +67,7 @@ export async function renderHome(root, tab = 'library') {
   if (tab === 'library') await library(body);
   else if (tab === 'vocab') await vocab(body);
   else if (tab === 'list') await readingList(body);
+  else if (tab === 'cite') await citePage(body);
   else if (tab === 'progress') await progress(body, s);
 }
 
@@ -131,6 +133,7 @@ async function counts(root = document) {
   set('library', docs.length);
   set('vocab', due ? `${due} due` : words.length);
   set('list', list.length);
+  set('cite', docs.length + list.length);
 }
 
 document.addEventListener('vocab-changed', () => counts().catch(() => {}));
@@ -439,6 +442,9 @@ async function library(body) {
     return;
   }
   const last = docs.find((d) => d.openedAt);
+  const allTags = [...new Set(docs.flatMap((d) => d.tags || []))].sort();
+  // What the library search looks in: title, authors, year, journal and tags of each document.
+  const hay = (d) => `${d.title} ${d.author || ''} ${d.meta ? `${(d.meta.authors || []).map((a) => `${a.given} ${a.family}`).join(' ')} ${d.meta.year || ''} ${d.meta.container || ''} ${d.meta.doi || ''}` : ''} ${(d.tags || []).join(' ')}`.toLowerCase();
   const sortKey = (() => { try { return localStorage.getItem('rs.sort') || 'recent'; } catch { return 'recent'; } })();
   body.innerHTML = `
     ${last ? `<div class="continue card" data-open="${last.id}" tabindex="0">
@@ -449,21 +455,24 @@ async function library(body) {
       <span class="btn primary">${I.book} Continue</span></div>` : ''}
     ${await timeStrip()}
     <div class="section-head"><h2>Your library</h2><span class="chip">${docs.length}</span><span class="grow"></span>
-      <input class="input search" type="search" placeholder="Search title or author" data-libq aria-label="Search your library">
+      <input class="input search" type="search" placeholder="Search titles, authors, tags and notes" data-libq aria-label="Search your library and notes">
       <select class="input sel" data-sort aria-label="Sort">
         <option value="recent" ${sortKey === 'recent' ? 'selected' : ''}>Recently opened</option>
         <option value="added" ${sortKey === 'added' ? 'selected' : ''}>Recently added</option>
         <option value="title" ${sortKey === 'title' ? 'selected' : ''}>Title A–Z</option>
         <option value="progress" ${sortKey === 'progress' ? 'selected' : ''}>Progress</option>
       </select></div>
+    ${allTags.length ? `<div class="tagbar" role="group" aria-label="Filter by tag"><button class="chip tagf on" data-tagf="">All</button>${allTags.map((t) => `<button class="chip tagf" data-tagf="${esc(t)}">${I.tag}${esc(t)}</button>`).join('')}</div>` : ''}
     <div class="grid" id="docs"></div>
+    <section class="notehits" id="notehits" hidden></section>
     <section class="suggest" id="suggest" hidden></section>`;
   let q = '';
+  let tagf = '';
   let sort = sortKey;
   const pctOf = readPct;
   const draw = () => {
     const ql = q.toLowerCase();
-    const shown = docs.filter((d) => !ql || `${d.title} ${d.author}`.toLowerCase().includes(ql));
+    const shown = docs.filter((d) => (!ql || hay(d).includes(ql)) && (!tagf || (d.tags || []).includes(tagf)));
     if (sort === 'added') shown.sort((a, b) => b.addedAt - a.addedAt);
     else if (sort === 'title') shown.sort((a, b) => a.title.localeCompare(b.title));
     else if (sort === 'progress') shown.sort((a, b) => pctOf(b) - pctOf(a));
@@ -474,16 +483,17 @@ async function library(body) {
           <span class="kind">${d.kind === 'pdf' ? 'PDF' : 'Article'}</span></div>
         <div class="doc-body">
           <h3>${esc(d.title)}</h3>
-          <div class="meta">${d.author ? `<span>${esc(d.author.slice(0, 40))}</span>` : ''}<span>${d.kind === 'pdf' ? `${d.pages} pages` : 'Article'}</span>${d.seconds ? `<span>${fmtTime(d.seconds)} read</span>` : ''}${isFinished(d) ? '<span class="chip ok">Finished</span>' : ''}</div>
+          <div class="meta">${d.author ? `<span>${esc(d.author.slice(0, 40))}</span>` : ''}${d.meta && d.meta.year ? `<span>${esc(d.meta.year)}</span>` : ''}<span>${d.kind === 'pdf' ? `${d.pages} pages` : 'Article'}</span>${d.seconds ? `<span>${fmtTime(d.seconds)} read</span>` : ''}${isFinished(d) ? '<span class="chip ok">Finished</span>' : ''}</div>
           <div class="prog"><div class="bar" title="${(d.readPages || []).length} of ${d.pages || 1} ${d.kind === 'pdf' ? 'pages' : 'parts'} read"><i style="width:${pct}%"></i></div><span>${pct}%</span></div>
           ${d.missing ? (inCloud(d) ? '<span class="chip ok">In your account: tap to open</span>'
             : d.cloud && !account.signedIn() ? '<span class="chip warn">Sign in to open this PDF</span>'
             : account.signedIn() && d.kind === 'pdf' && (d.size || 0) <= MAX_CLOUD ? '<span class="chip warn">Not in your account yet: open Reading Studio on the device where you added it</span>'
             : '<span class="chip warn">File missing: open the PDF again</span>') : cloudChip(d)}
+          ${(d.tags || []).length ? `<div class="doc-tags">${d.tags.slice(0, 4).map((t) => `<span class="chip">${I.tag}${esc(t)}</span>`).join('')}</div>` : ''}
         </div>
         <button class="icon menu" data-del="${d.id}" title="Remove from library" aria-label="Remove ${esc(d.title)}">${I.trash}</button>
       </article>`;
-    }).join('') || '<p class="muted">No documents match.</p>';
+    }).join('') || `<p class="muted">No documents match${q.trim().length >= 3 ? '. Highlights and notes with these words are listed below.' : '.'}</p>`;
   };
   draw();
   // Upload progress of big PDFs, shown on their cards while this page is open.
@@ -496,7 +506,31 @@ async function library(body) {
     chip.className = 'chip'; chip.textContent = `Saving to your account… ${Math.round((done / total) * 100)}%`;
   });
   renderSuggestions($('#suggest', body), docs);
-  $('[data-libq]', body).addEventListener('input', (e) => { q = e.target.value; draw(); });
+  $('[data-libq]', body).addEventListener('input', (e) => { q = e.target.value; draw(); searchNotes(); });
+  // Highlights and notes in every document that contain the search words (like a reference manager's full-text search).
+  const hits = $('#notehits', body);
+  const titles = new Map(docs.map((d) => [d.id, d]));
+  let allNotes = null;
+  const searchNotes = debounce(async () => {
+    const ql = q.trim().toLowerCase();
+    if (ql.length < 3) { hits.hidden = true; return; }
+    if (!allNotes) allNotes = await db.all('notes');
+    const found = allNotes.filter((n) => titles.has(n.docId) && `${n.text || ''} ${n.note || ''}`.toLowerCase().includes(ql)).slice(0, 40);
+    hits.hidden = false;
+    const mark = (t) => { const s0 = String(t || ''); const i = s0.toLowerCase().indexOf(ql); if (i < 0) return esc(s0.slice(0, 220)); const a = Math.max(0, i - 90); return `${a ? '…' : ''}${esc(s0.slice(a, i))}<mark>${esc(s0.slice(i, i + ql.length))}</mark>${esc(s0.slice(i + ql.length, i + ql.length + 130))}…`; };
+    hits.innerHTML = `<div class="section-head"><h2>In your highlights and notes</h2><span class="chip">${found.length}${found.length === 40 ? '+' : ''}</span></div>
+      ${found.length ? `<div class="list">${found.map((n) => { const d = titles.get(n.docId); return `<a class="card item notehit ${n.kind === 'note' ? 'free' : esc(n.color || '')}" href="#/read/${esc(n.docId)}/${n.page}">
+        <div class="body"><div class="m"><b>${esc(d.title.slice(0, 80))}</b> · ${d.kind === 'pdf' ? 'p.' : 'part'} ${n.page}</div>
+        ${n.text ? `<q>${mark(n.text)}</q>` : ''}${n.note ? `<p class="tiny">${I.note} ${mark(n.note)}</p>` : ''}</div></a>`; }).join('')}</div>`
+        : '<p class="muted tiny">No highlight or note contains these words.</p>'}`;
+  }, 250);
+  body.addEventListener('click', (e) => {
+    const tb = e.target.closest('[data-tagf]');
+    if (!tb) return;
+    tagf = tb.dataset.tagf;
+    $$('[data-tagf]', body).forEach((b) => b.classList.toggle('on', b === tb));
+    draw();
+  });
   $('[data-sort]', body).addEventListener('change', (e) => { sort = e.target.value; try { localStorage.setItem('rs.sort', sort); } catch { /* private mode */ } draw(); });
   body.addEventListener('click', async (e) => {
     const del = e.target.closest('[data-del]');
@@ -554,7 +588,8 @@ async function readingList(body) {
   const items = (await db.all('list')).sort((a, b) => b.at - a.at);
   if (!items.length) { body.innerHTML = `<div class="empty">${I.globe}<p>Papers you save from <b>Related</b> in the reader appear here.</p></div>`; return; }
   const status = { 'to-read': 'To read', reading: 'Reading', done: 'Done' };
-  body.innerHTML = `<div class="toolbar"><button class="btn small" data-refs>${I.copy} Copy all as APA references</button></div><div class="list">${items.map((p) => `
+  const style = (await getSettings()).citeStyle || 'apa';
+  body.innerHTML = `<div class="toolbar"><button class="btn small" data-refs>${I.copy} Copy all as references (${styleName(style)})</button><a class="btn small quiet" href="#/cite">${I.quote} Cite and export</a></div><div class="list">${items.map((p) => `
     <div class="card item paper" data-lid="${esc(p.id)}"><div class="body">
       <h4>${esc(p.title)}</h4>
       <div class="m">${esc((p.authors || []).slice(0, 3).join(', '))}${(p.authors || []).length > 3 ? ' et al.' : ''}${p.year ? ` · ${p.year}` : ''}${p.venue ? ` · ${esc(p.venue)}` : ''}</div>
@@ -563,7 +598,7 @@ async function readingList(body) {
         <select class="input" style="width:auto" data-status aria-label="Status">${Object.entries(status).map(([k, v]) => `<option value="${k}" ${p.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
         ${p.pdf ? `<button class="btn small primary" data-readpdf>${I.book} Read here</button><a class="btn small" href="${esc(p.pdf)}" target="_blank" rel="noopener">${I.download} PDF</a>` : ''}
         ${p.url ? `<a class="btn small quiet" href="${esc(p.url)}" target="_blank" rel="noopener">${I.external} Open</a>` : ''}
-        <button class="btn small quiet" data-apa>${I.copy} APA</button>
+        <button class="btn small quiet" data-apa>${I.quote} Cite</button>
         <button class="icon" data-dell aria-label="Remove">${I.trash}</button>
       </div></div></div>`).join('')}</div>`;
   const find = (el) => items.find((p) => p.id === el.closest('[data-lid]').dataset.lid);
@@ -575,19 +610,167 @@ async function readingList(body) {
   });
   body.addEventListener('click', async (e) => {
     if (e.target.closest('[data-refs]')) {
-      const refs = items.map(apa).sort().join('\n\n');
-      navigator.clipboard.writeText(refs).then(() => toast('References copied (APA 7). Check them before you submit.'), () => toast('Copy is blocked'));
+      const refs = bibliography(items.map(fromPaper), style).map((r) => r.text).join('\n\n');
+      navigator.clipboard.writeText(refs).then(() => toast(`References copied (${styleName(style)}). Check them before you submit.`), () => toast('Copy is blocked'));
       return;
     }
     const card = e.target.closest('[data-lid]');
     if (!card) return;
     const p = find(card);
     if (e.target.closest('[data-dell]')) { await db.del('list', p.id); card.remove(); return; }
-    if (e.target.closest('[data-apa]')) { navigator.clipboard.writeText(apa(p)).then(() => toast('APA reference copied'), () => toast('Copy is blocked')); return; }
+    if (e.target.closest('[data-apa]')) { navigator.clipboard.writeText(reference(fromPaper(p), style)).then(() => toast(`Reference copied (${styleName(style)})`), () => toast('Copy is blocked')); return; }
     if (e.target.closest('[data-readpdf]')) {
       const id = await addFromUrl(p.pdf, p.title);
       if (id) { p.status = p.status === 'to-read' ? 'reading' : p.status; await db.put('list', p); location.hash = `#/read/${id}`; }
     }
+  });
+}
+
+// ------------------------------------------------------------------ Cite: bibliography, export and import
+/** All documents and reading-list papers as references: copy a reference list, export to Zotero, import from it. */
+async function citePage(body) {
+  const s = await getSettings();
+  let style = s.citeStyle || 'apa';
+  let filter = 'all';
+  const docs = (await db.all('docs')).sort((a, b) => (b.openedAt || b.addedAt) - (a.openedAt || a.addedAt));
+  const list = (await db.all('list')).sort((a, b) => b.at - a.at);
+  const entries = [
+    ...docs.map((d) => ({ key: `d:${d.id}`, src: 'library', item: fromDoc(d), ok: complete(d.meta), doc: d, tags: d.tags || [] })),
+    ...list.map((p) => { const item = fromPaper(p); return { key: `l:${p.id}`, src: 'list', item, ok: complete(item), rec: p, tags: [] }; }),
+  ];
+  // Same DOI or same title twice: flagged as a duplicate, like a reference manager does.
+  const seen = new Map();
+  for (const e of entries) {
+    const k = e.item.doi ? `doi:${e.item.doi.toLowerCase()}` : `t:${(e.item.title || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')}`;
+    if (seen.has(k)) { e.dup = true; seen.get(k).dup = true; } else seen.set(k, e);
+  }
+  const picked = new Set(entries.filter((e) => e.ok).map((e) => e.key));
+  const tags = [...new Set(entries.flatMap((e) => e.tags))].sort();
+  const shown = () => entries.filter((e) => filter === 'all' || (filter === 'library' ? e.src === 'library' : filter === 'list' ? e.src === 'list' : e.tags.includes(filter)));
+  const chosen = () => shown().filter((e) => picked.has(e.key));
+
+  body.innerHTML = `
+    <div class="card cite-add">
+      <div><h3>${I.quote} Your references</h3><p class="muted tiny">Every document in your library and every paper in your reading list, in the citation style you choose. Copy the reference list into your paper, or export it to Zotero, Mendeley or EndNote.</p></div>
+      <form class="toolbar" data-adddoi style="margin:0">
+        <input class="input" name="doi" placeholder="Add by DOI, e.g. 10.1126/science.1199327" aria-label="DOI" style="max-width:340px">
+        <button class="btn small primary">${I.plus} Add</button>
+        <label class="btn small" tabindex="0">${I.upload} Import .bib / .ris<input type="file" accept=".bib,.ris,.txt,application/x-bibtex,application/x-research-info-systems" data-importref multiple hidden></label>
+      </form>
+    </div>
+    <div class="toolbar cite-bar">
+      <select class="input sel" data-bibstyle aria-label="Citation style" style="width:auto">${STYLES.map(([k, l]) => `<option value="${k}" ${k === style ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <select class="input sel" data-bibfilter aria-label="Show" style="width:auto">
+        <option value="all">All (${entries.length})</option><option value="library">Library (${docs.length})</option><option value="list">Reading list (${list.length})</option>
+        ${tags.map((t) => `<option value="${esc(t)}">Tag: ${esc(t)}</option>`).join('')}
+      </select>
+      <span class="grow"></span>
+      <button class="btn small quiet" data-pick="all">Select all</button><button class="btn small quiet" data-pick="none">None</button>
+    </div>
+    <div class="toolbar">
+      <button class="btn small primary" data-bibcopy>${I.copy} Copy reference list</button>
+      <button class="btn small" data-bibexp="bib">${I.download} BibTeX</button>
+      <button class="btn small" data-bibexp="ris">${I.download} RIS</button>
+      <button class="btn small" data-bibexp="csl">${I.download} CSL-JSON</button>
+      <span class="muted tiny" data-bibcount></span>
+    </div>
+    <div class="list cite-list" data-biblist></div>
+    <p class="tiny muted">References are built from the details you saved (Cite tab in the reader) or from Crossref and OpenAlex. Check them against your style guide before you submit.</p>`;
+
+  const draw = () => {
+    const rows = shown();
+    // Numbered styles number the selected references in the order shown.
+    const nums = new Map(chosen().map((e, i) => [e.key, i + 1]));
+    $('[data-biblist]', body).innerHTML = rows.map((e) => `
+      <div class="card item cite-row${picked.has(e.key) ? ' on' : ''}" data-key="${esc(e.key)}">
+        <input type="checkbox" data-pickone ${picked.has(e.key) ? 'checked' : ''} aria-label="Include in the reference list">
+        <div class="body">
+          <p class="cite-ref">${referenceHtml(e.item, style, nums.get(e.key) || 1)}</p>
+          <div class="toolbar" style="margin:6px 0 0">
+            <span class="chip">${e.src === 'library' ? 'Library' : 'Reading list'}</span>
+            ${e.tags.map((t) => `<span class="chip">${I.tag}${esc(t)}</span>`).join('')}
+            ${e.ok ? '' : '<span class="chip warn">Author, year or title missing</span>'}
+            ${e.dup ? '<span class="chip warn">Duplicate</span>' : ''}
+            ${e.src === 'library' ? `<a class="btn small quiet" href="#/read/${esc(e.doc.id)}" data-opencite="${esc(e.doc.id)}">${I.pen} ${e.ok ? 'Edit' : 'Add details'}</a>` : ''}
+            <button class="btn small quiet" data-copyone>${I.copy} Copy</button>
+            ${e.src === 'list' ? `<button class="icon" data-delref aria-label="Remove from reading list">${I.trash}</button>` : ''}
+          </div>
+        </div>
+      </div>`).join('') || '<div class="empty"><p>No references here yet. Add one by DOI, import a .bib or .ris file, or open a document and fill in its details in the Cite tab.</p></div>';
+    const n = chosen().length;
+    $('[data-bibcount]', body).textContent = `${n} selected`;
+  };
+  draw();
+
+  const selectedItems = () => chosen().map((e) => e.item);
+  body.addEventListener('change', async (e) => {
+    const t = e.target;
+    if (t.matches('[data-bibstyle]')) { style = t.value; await setSetting('citeStyle', style); draw(); return; }
+    if (t.matches('[data-bibfilter]')) { filter = t.value; draw(); return; }
+    if (t.matches('[data-pickone]')) { const k = t.closest('[data-key]').dataset.key; if (t.checked) picked.add(k); else picked.delete(k); draw(); return; }
+    if (t.matches('[data-importref]')) {
+      let added = 0;
+      const have = new Set(list.map((p) => (p.doi || '').toLowerCase()).filter(Boolean));
+      for (const f of t.files) {
+        const items = parseReferences(await f.text());
+        for (const m of items) {
+          if (m.doi && have.has(m.doi.toLowerCase())) continue;
+          await db.put('list', { id: uid(), ...listRecord(m), at: Date.now() + added });
+          if (m.doi) have.add(m.doi.toLowerCase());
+          added += 1;
+        }
+      }
+      toast(added ? `${added} reference${added > 1 ? 's' : ''} added to your reading list` : 'No new references found in this file', 3500);
+      if (added) renderHome(document.getElementById('app'), 'cite');
+    }
+  });
+  body.addEventListener('submit', async (e) => {
+    if (!e.target.matches('[data-adddoi]')) return;
+    e.preventDefault();
+    const doi = normDoi(e.target.doi.value);
+    if (!doi) { toast('That does not look like a DOI (it starts with 10.)'); return; }
+    if (list.some((p) => (p.doi || '').toLowerCase() === doi.toLowerCase())) { toast('This paper is already in your reading list'); return; }
+    const btn = e.target.querySelector('button');
+    btn.disabled = true;
+    try {
+      const m = await lookupDoi(doi);
+      await db.put('list', { id: uid(), ...listRecord(m), at: Date.now() });
+      toast('Added to your reading list');
+      renderHome(document.getElementById('app'), 'cite');
+    } catch { toast('No details found for this DOI. Check it and try again.', 4000); btn.disabled = false; }
+  });
+  body.addEventListener('click', async (e) => {
+    const t = e.target;
+    const pk = t.closest('[data-pick]');
+    if (pk) { if (pk.dataset.pick === 'all') shown().forEach((x) => picked.add(x.key)); else shown().forEach((x) => picked.delete(x.key)); draw(); return; }
+    if (t.closest('[data-bibcopy]')) {
+      const refs = bibliography(selectedItems(), style);
+      if (!refs.length) { toast('Select at least one reference'); return; }
+      const text = refs.map((r) => r.text).join('\n\n');
+      const html = refs.map((r) => `<p style="margin-left:0.5in;text-indent:-0.5in">${r.html}</p>`).join('');
+      try {
+        if (window.ClipboardItem) await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([text], { type: 'text/plain' }) })]);
+        else await navigator.clipboard.writeText(text);
+        toast(`${refs.length} reference${refs.length > 1 ? 's' : ''} copied (${styleName(style)}). Paste into Word or Google Docs.`, 3500);
+      } catch { toast('Copy is blocked'); }
+      return;
+    }
+    const ex = t.closest('[data-bibexp]');
+    if (ex) {
+      const items = selectedItems();
+      if (!items.length) { toast('Select at least one reference'); return; }
+      const name = `references-${today()}`;
+      if (ex.dataset.bibexp === 'bib') download(`${name}.bib`, toBibTeX(items), 'application/x-bibtex');
+      else if (ex.dataset.bibexp === 'ris') download(`${name}.ris`, toRIS(items), 'application/x-research-info-systems');
+      else download(`${name}.json`, toCSL(items), 'application/json');
+      return;
+    }
+    const row = t.closest('[data-key]');
+    if (!row) return;
+    const entry = entries.find((x) => x.key === row.dataset.key);
+    if (t.closest('[data-copyone]')) { navigator.clipboard.writeText(reference(entry.item, style)).then(() => toast('Reference copied'), () => toast('Copy is blocked')); return; }
+    if (t.closest('[data-opencite]')) { try { sessionStorage.setItem('rs.openTab', 'cite'); } catch { /* ignore */ } return; }
+    if (t.closest('[data-delref]')) { await db.del('list', entry.rec.id); entries.splice(entries.indexOf(entry), 1); picked.delete(entry.key); draw(); }
   });
 }
 

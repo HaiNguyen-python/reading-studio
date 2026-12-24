@@ -9,7 +9,8 @@ A PDF reader for research reading and academic reading skills, by HaiEduTech.
 - Questions about the document answered with page numbers.
 - Learn: key academic words, comprehension questions, summary practice with feedback; saved words with flashcard review.
 - Vocabulary page: spaced flashcards (keys 1–4, word-first or meaning-first), five practice games (meaning quiz, word quiz, fill the gap with the sentence you read, spelling, listen and write), American English IPA for every word (CMU Pronouncing Dictionary, data/ipa-us.txt, built with tools/build-ipa.py), pronunciation, filters, personal notes, CSV and Anki export. No AI calls.
-- Related reading from OpenAlex, reading list, APA 7 references.
+- Related reading from OpenAlex and a reading list.
+- Citations (js/cite.js), like a reference manager: citation details for every document (filled in from a DOI via Crossref, a DOI or ISBN found on the first pages is offered), references and in-text citations in APA 7, MLA 9, Chicago author-date, Harvard, IEEE and Vancouver, printed page numbers (page offset), quotes copied with their citation, notes exported with citations, tags, library search in titles, authors, tags and inside highlights and notes, a Cite page with the whole reference list (copy with italics for Word / Docs, BibTeX, RIS, CSL-JSON export, import of .bib / .ris files from Zotero, Mendeley or EndNote, add by DOI, duplicates flagged).
 - Reading time, daily goal and streak.
 
 Everything is stored in the browser (IndexedDB). When the reader is signed in, the library syncs to the account

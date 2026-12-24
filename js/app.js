@@ -1,7 +1,8 @@
 // Reading Studio: start-up and the tiny hash router.
 //   #/                 library
 //   #/vocab, #/list, #/progress
-//   #/read/<docId>     the reader
+//   #/cite             bibliography: references, export and import
+//   #/read/<docId>     the reader (#/read/<docId>/<page> opens at a page)
 import { account } from './account.js';
 import { getSettings } from './db.js';
 import { renderHome, addFile, syncLabel } from './home.js';
@@ -18,13 +19,13 @@ async function route({ keep = false } = {}) {
   if (parts[0] === 'read' && parts[1]) {
     if (reader && reader.docId === parts[1]) return;
     if (reader) { reader.destroy(); reader = null; }
-    reader = new Reader(root, parts[1], () => { reader = null; if (location.hash.startsWith('#/read/')) location.hash = '#/'; else route(); });
+    reader = new Reader(root, parts[1], () => { reader = null; if (location.hash.startsWith('#/read/')) location.hash = '#/'; else route(); }, Number(parts[2]) || 0);
     await reader.open();
     return;
   }
   if (reader) { const r = reader; reader = null; await r.tick(true).catch(() => {}); await r.savePosition().catch(() => {}); r.destroy(); }
   document.title = 'Reading Studio · HaiEduTech';
-  const tab = ['vocab', 'list', 'progress'].includes(parts[0]) ? parts[0] : 'library';
+  const tab = ['vocab', 'list', 'cite', 'progress'].includes(parts[0]) ? parts[0] : 'library';
   const y = window.scrollY;
   await renderHome(root, tab);
   window.scrollTo(0, keep ? y : 0);
@@ -44,7 +45,7 @@ async function start() {
   // Changes from another device redraw the home screen only when they touch what it shows, and never while the
   // reader is busy on it (a flashcard review or game, an edit form, typing, an open dialog). The redraw keeps the
   // scroll position. Otherwise only the counts in the header are updated.
-  const SHOWS = { library: ['docs', 'list'], vocab: ['vocab'], list: ['list'], progress: ['days', 'docs', 'vocab', 'notes'] };
+  const SHOWS = { library: ['docs', 'list', 'notes'], cite: ['docs', 'list'], vocab: ['vocab'], list: ['list'], progress: ['days', 'docs', 'vocab', 'notes'] };
   onSync((st, pulled, stores = []) => {
     const el = document.querySelector('[data-syncstate]');
     if (el) el.textContent = syncLabel();

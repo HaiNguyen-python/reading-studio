@@ -1,5 +1,6 @@
 // The reader: PDF pages (pdf.js) or a pasted article, highlights, the selection toolbar, search, outline,
 // reading time, and the tool panel (panel.js) for AI help, notes, learning and related reading.
+import { complete, inText, printedPage } from './cite.js';
 import { db, getSettings, setSetting } from './db.js';
 import { openPdf, allText, outline as pdfOutline, pdfjs } from './pdf.js';
 import { $, $$, esc, uid, debounce, toast, today, I, wordCount, keysDialog } from './util.js';
@@ -319,9 +320,10 @@ class TextView {
 
 // ---------------------------------------------------------------- the reader screen
 export class Reader {
-  constructor(root, docId, onExit) {
+  constructor(root, docId, onExit, startPage = 0) {
     this.root = root;
     this.docId = docId;
+    this.startPage = startPage; // from a link such as #/read/<id>/12 (a note found by the library search)
     this.onExit = onExit;
     this.page = 1;
     this.notes = [];
@@ -402,7 +404,7 @@ export class Reader {
     this.panel = new Panel(this, this.toolsEl);
     this.panel.mount();
 
-    const start = Math.min(doc.lastPage || 1, this.view.n);
+    const start = Math.min(this.startPage || doc.lastPage || 1, this.view.n);
     requestAnimationFrame(() => { this.view.goto(start, doc.lastY || 0); this.onScroll(); });
     this.bindPages();
     this.loadTexts();
@@ -630,7 +632,7 @@ export class Reader {
       ${short ? `<button data-a="define" title="Look up the word">${I.word}<span>Define</span></button>` : `<button data-a="explain" title="Explain in context">${I.bulb}<span>Explain</span></button>`}
       <button data-a="ask" title="Ask AI about this">${I.chat}<span>Ask</span></button>
       ${short ? `<button data-a="save" title="Save to vocabulary">${I.plus}<span>Word</span></button>` : ''}
-      <button data-a="copy" title="Copy with page reference">${I.copy}</button>`;
+      <button data-a="copy" title="Copy the quote with its citation">${I.quote}<span>Cite</span></button>`;
     document.body.append(bar);
     const bw = bar.offsetWidth, bh = bar.offsetHeight;
     let x = box.left + box.width / 2 - bw / 2;
@@ -663,8 +665,13 @@ export class Reader {
       return;
     }
     if (a === 'copy') {
-      const ref = `"${sel.text}" (${this.doc.title}${this.doc.kind === 'pdf' ? `, p. ${sel.page}` : ''})`;
-      try { await navigator.clipboard.writeText(ref); toast('Copied with page reference'); } catch { toast('Copy is blocked in this browser'); }
+      // With citation details (Cite tab): the quote with its in-text citation in the chosen style and the printed
+      // page number. Without them: the title and the PDF page.
+      const m = this.doc.meta && complete(this.doc.meta) ? this.doc.meta : null;
+      const ref = m
+        ? `“${sel.text}” ${inText(m, this.settings.citeStyle || 'apa', { page: this.doc.kind === 'pdf' ? printedPage(m, sel.page) : '' })}`
+        : `"${sel.text}" (${this.doc.title}${this.doc.kind === 'pdf' ? `, p. ${sel.page}` : ''})`;
+      try { await navigator.clipboard.writeText(ref); toast(m ? 'Quote copied with its citation' : 'Copied with page reference. Add citation details in the Cite tab for full citations.'); } catch { toast('Copy is blocked in this browser'); }
       return;
     }
     if (a === 'save') { getSelection().removeAllRanges(); this.panel.saveWordFromSelection(sel); return; }
