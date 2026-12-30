@@ -573,3 +573,8 @@ dialog.signin { width: min(460px, calc(100vw - 32px)); }
 @media (max-width: 1080px) { .topnav .count { display: none; } }
 /* Phones: the section tabs scroll sideways; a fade at the right edge shows there is more. The current tab is scrolled into view by home.js. */
 @media (max-width: 920px) { .mobile-tabs { -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent); mask-image: linear-gradient(90deg, #000 85%, transparent); padding-right: 24px; } }
+
+/* A page that could not be drawn (out of memory on a tablet) can be loaded again. */
+.pfail { position: absolute; left: 50%; top: 50%; transform: translate(-50%, 30px); z-index: 3; }
+/* A tablet held upright has room for the zoom buttons. */
+@media (min-width: 640px) and (max-width: 860px) { .rbar [data-act="zout"], .rbar [data-act="zin"] { display: inline-grid !important; } .rbar .zoomv, .rbar [data-act="fit"] { display: inline-flex !important; } }

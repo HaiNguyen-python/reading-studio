@@ -1,4 +1,5 @@
 // pdf.js (Mozilla, Apache-2.0) is bundled in vendor/pdfjs, so PDFs never leave the device to be shown.
+// It is the "legacy" build: the normal build needs iPadOS 17.4 or newer, and an older iPad could not open any PDF.
 let lib;
 export async function pdfjs() {
   if (!lib) {
@@ -8,17 +9,37 @@ export async function pdfjs() {
   return lib;
 }
 
+/** True on phones and tablets (an iPad says it is a Mac, but a Mac has no touch screen). */
+export const isTouch = () => navigator.maxTouchPoints > 1 && matchMedia('(pointer: coarse)').matches;
+
+const CHUNK = 1024 * 1024;
+/**
+ * Open a PDF. A Blob is read piece by piece, only the parts pdf.js asks for: a 150 MB book then needs a few MB of
+ * memory instead of 300, which made Safari on an iPad close the page or leave it empty.
+ */
 export async function openPdf(data) {
   const p = await pdfjs();
   const base = new URL('../vendor/pdfjs/', import.meta.url).href;
-  return p.getDocument({
-    data,
+  const options = {
     cMapUrl: `${base}cmaps/`,
     cMapPacked: true,
     standardFontDataUrl: `${base}standard_fonts/`,
     isEvalSupported: false,
     enableXfa: false,
-  }).promise;
+  };
+  if (!(data instanceof Blob)) return p.getDocument({ ...options, data }).promise;
+  const read = async (from, to) => new Uint8Array(await data.slice(from, to).arrayBuffer());
+  if (data.size < 4 * CHUNK) return p.getDocument({ ...options, data: await read(0, data.size) }).promise;
+
+  class BlobTransport extends p.PDFDataRangeTransport {
+    requestDataRange(begin, end) {
+      read(begin, end).then((chunk) => this.onDataRange(begin, chunk), (e) => { failed = e; task.destroy(); });
+    }
+  }
+  let failed = null;
+  const range = new BlobTransport(data.size, await read(0, CHUNK), false);
+  const task = p.getDocument({ ...options, range, rangeChunkSize: CHUNK, disableAutoFetch: true, disableStream: true });
+  try { return await task.promise; } catch (e) { throw failed || e; }
 }
 
 /** Plain text of one page: lines joined, words split by end-of-line hyphens put back together. */
@@ -51,6 +72,7 @@ export async function allText(pdf, onProgress) {
     try {
       const page = await pdf.getPage(i);
       out.push(pageText(await page.getTextContent()));
+      page.cleanup();
     } catch {
       out.push('');
     }

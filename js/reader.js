@@ -2,10 +2,11 @@
 // reading time, and the tool panel (panel.js) for AI help, notes, learning and related reading.
 import { complete, inText, printedPage } from './cite.js';
 import { db, getSettings, setSetting } from './db.js';
-import { openPdf, allText, outline as pdfOutline, pdfjs } from './pdf.js';
+import { openPdf, allText, outline as pdfOutline, pdfjs, isTouch } from './pdf.js';
 import { $, $$, esc, uid, debounce, toast, today, I, wordCount, keysDialog } from './util.js';
 import { Panel } from './panel.js';
-import { fetchDocFile } from './files.js';
+import { fetchDocFile, localFile, inCloud } from './files.js';
+import { account } from './account.js';
 import { langName, langShort } from './langs.js';
 
 const COLORS = ['yellow', 'green', 'blue', 'pink'];
@@ -17,7 +18,9 @@ export const fmtTime = (sec) => {
   return `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
 };
 const ZOOMS = [0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
-const MAX_CANVAS_PIXELS = 16e6;
+// Pictures of pages take memory (4 bytes a pixel). Safari on an iPad or iPhone stops drawing, or closes the page, at
+// a few hundred MB, so tablets and phones keep fewer pages and slightly smaller pictures.
+const LIMITS = isTouch() ? { pixels: 5e6, ratio: 2, pages: 6, near: 2, margin: 500 } : { pixels: 16e6, ratio: 2.5, pages: 14, near: 6, margin: 900 };
 
 const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
@@ -52,15 +55,16 @@ class PdfView {
   }
 
   async init() {
-    const sizes = new Array(this.n);
-    for (let i = 0; i < this.n; i += 24) {
-      await Promise.all(Array.from({ length: Math.min(24, this.n - i) }, async (_, k) => {
-        const p = await this.pdf.getPage(i + k + 1);
-        const v = p.getViewport({ scale: 1 });
-        sizes[i + k] = { w: v.width, h: v.height };
-      }));
-    }
+    // The first pages and the pages around the bookmark are measured now, the rest in the background: a long book
+    // opens at once. Until then a page is taken to be as large as page 1.
+    const first = await this.measure(1);
+    const sizes = Array.from({ length: this.n }, () => first);
     this.sizes = sizes;
+    const start = Math.min(this.n, this.r.startPage || (this.r.doc && this.r.doc.lastPage) || 1);
+    const now = new Set([2, 3, start - 2, start - 1, start, start + 1, start + 2].filter((p) => p > 1 && p <= this.n));
+    await Promise.all([...now].map(async (p) => { sizes[p - 1] = await this.measure(p).catch(() => first); }));
+    now.add(1);
+    if (this.n > now.size) setTimeout(() => this.measureRest(now), 1200);
     this.maxW = Math.max(...sizes.map((s) => s.w));
     this.el.innerHTML = '';
     const frag = document.createDocumentFragment();
@@ -75,11 +79,35 @@ class PdfView {
     this.el.append(frag);
     this.io = new IntersectionObserver((entries) => {
       for (const e of entries) if (e.isIntersecting) this.render(+e.target.dataset.p);
-    }, { root: this.el, rootMargin: '900px 0px' });
+    }, { root: this.el, rootMargin: `${LIMITS.margin}px 0px` });
     this.layout();
     this.pages.forEach((d) => this.io.observe(d));
     this.onResize = debounce(() => { if (this.zoom === 'fit') this.setZoom('fit', true); }, 200);
     window.addEventListener('resize', this.onResize);
+  }
+
+  async measure(p) {
+    const page = await this.pdf.getPage(p);
+    const v = page.getViewport({ scale: 1 });
+    return { w: v.width, h: v.height };
+  }
+
+  /** Measure the other pages; when some differ from page 1, correct the layout without moving the reader's place. */
+  async measureRest(done) {
+    let differs = false;
+    for (let p = 1; p <= this.n && !this.gone; p++) {
+      if (done.has(p)) continue;
+      const s = await this.measure(p).catch(() => null);
+      if (s && (Math.abs(s.w - this.sizes[p - 1].w) > 1 || Math.abs(s.h - this.sizes[p - 1].h) > 1)) { this.sizes[p - 1] = s; differs = true; }
+      if (p % 10 === 0) await new Promise((r) => setTimeout(r, 0));
+    }
+    if (!differs || this.gone) return;
+    const maxW = Math.max(...this.sizes.map((s) => s.w));
+    if (Math.abs(maxW - this.maxW) > 1 && this.zoom === 'fit') { this.maxW = maxW; this.setZoom('fit', true); return; }
+    this.maxW = maxW;
+    const top = this.pages[this.r.page - 1], y = top.offsetTop;
+    this.layout();
+    this.el.scrollTop += top.offsetTop - y;
   }
 
   fitScale() {
@@ -118,13 +146,14 @@ class PdfView {
 
   renderVisible() {
     const top = this.el.scrollTop, bottom = top + this.el.clientHeight;
-    this.pages.forEach((d, i) => { if (d.offsetTop + d.offsetHeight > top - 900 && d.offsetTop < bottom + 900) this.render(i + 1); });
+    this.pages.forEach((d, i) => { if (d.offsetTop + d.offsetHeight > top - LIMITS.margin && d.offsetTop < bottom + LIMITS.margin) this.render(i + 1); });
   }
 
   clearPage(p) {
     const d = this.pages[p - 1];
     if (!d) return;
-    d.querySelectorAll('canvas, .textLayer').forEach((x) => x.remove());
+    d.querySelectorAll('canvas').forEach((c) => { c.width = c.height = 0; }); // Safari gives the memory back only then
+    d.querySelectorAll('canvas, .textLayer, .pfail').forEach((x) => x.remove());
     if (!d.querySelector('.ph')) d.insertAdjacentHTML('afterbegin', `<div class="ph">${p}</div>`);
   }
 
@@ -140,8 +169,8 @@ class PdfView {
       const page = await this.pdf.getPage(p);
       if (this.rendered.get(p) !== info) return;
       const vp = page.getViewport({ scale });
-      let ratio = Math.min(window.devicePixelRatio || 1, 2.5);
-      if (vp.width * vp.height * ratio * ratio > MAX_CANVAS_PIXELS) ratio = Math.sqrt(MAX_CANVAS_PIXELS / (vp.width * vp.height));
+      let ratio = Math.min(window.devicePixelRatio || 1, LIMITS.ratio) * (d.dataset.tries ? 0.6 : 1);
+      if (vp.width * vp.height * ratio * ratio > LIMITS.pixels) ratio = Math.sqrt(LIMITS.pixels / (vp.width * vp.height));
       const canvas = document.createElement('canvas');
       canvas.width = Math.floor(vp.width * ratio);
       canvas.height = Math.floor(vp.height * ratio);
@@ -149,7 +178,8 @@ class PdfView {
       info.task = task;
       await task.promise;
       if (this.rendered.get(p) !== info) return;
-      d.querySelectorAll('canvas, .textLayer, .ph').forEach((x) => x.remove());
+      d.querySelectorAll('canvas, .textLayer, .ph, .pfail').forEach((x) => x.remove());
+      delete d.dataset.tries;
       d.prepend(canvas);
       const tl = document.createElement('div');
       tl.className = 'textLayer';
@@ -163,15 +193,22 @@ class PdfView {
       this.r.drawHighlights(p);
     } catch (e) {
       if (e && e.name === 'RenderingCancelledException') return;
-      if (this.rendered.get(p) === info) this.rendered.delete(p);
+      if (this.gone || this.rendered.get(p) !== info) return;
+      this.rendered.delete(p);
+      console.warn(`page ${p}`, e);
+      // Out of memory or a broken read: free the other pages and try once more, smaller. Then ask the reader.
+      const tries = +(d.dataset.tries || 0) + 1;
+      d.dataset.tries = tries;
+      if (tries === 1) { this.forgetFar(p, true); setTimeout(() => { if (!this.gone) this.render(p); }, 400); return; }
+      if (!d.querySelector('.pfail')) d.insertAdjacentHTML('beforeend', '<button class="btn small pfail">Load this page again</button>');
     }
   }
 
   /** Keep memory low on long documents: free canvases far from the current page. */
-  forgetFar(p) {
-    if (this.rendered.size < 14) return;
+  forgetFar(p, all = false) {
+    if (!all && this.rendered.size < LIMITS.pages) return;
     for (const q of [...this.rendered.keys()]) {
-      if (Math.abs(q - p) > 6) { const info = this.rendered.get(q); try { info.task && info.task.cancel(); } catch { /* done */ } this.rendered.delete(q); this.clearPage(q); }
+      if (Math.abs(q - p) > LIMITS.near) { const info = this.rendered.get(q); try { info.task && info.task.cancel(); } catch { /* done */ } this.rendered.delete(q); this.clearPage(q); }
     }
   }
 
@@ -211,6 +248,7 @@ class PdfView {
   }
 
   destroy() {
+    this.gone = true;
     window.removeEventListener('resize', this.onResize);
     if (this.io) this.io.disconnect();
     for (const info of this.rendered.values()) { try { info.task && info.task.cancel(); } catch { /* done */ } }
@@ -369,30 +407,34 @@ export class Reader {
             <h4 id="olh" hidden>Contents</h4>
             <div id="outline"></div>
           </aside>
-          <main class="pages" tabindex="0" aria-label="Document"><div class="opening"><div class="skeleton"><i></i><i></i><i></i><i style="width:60%"></i></div><div class="loading"><div class="spin"></div>Opening your document…</div></div></main>
+          <main class="pages" tabindex="0" aria-label="Document"><div class="opening"><div class="skeleton"><i></i><i></i><i></i><i style="width:60%"></i></div><div class="loading"><div class="spin"></div><span class="openmsg">Opening your document…</span></div></div></main>
           <aside class="tools" aria-label="Tools"></aside>
         </div>
       </div>`;
     this.pagesEl = $('.pages', this.root);
     this.side = $('.side', this.root);
     this.toolsEl = $('.tools', this.root);
-    if (window.innerWidth < 860) this.toolsEl.classList.add('closed');
+    if (window.innerWidth < 860) { this.toolsEl.classList.add('closed'); $('[data-act="panel"]', this.root).classList.remove('on'); }
     this.bindBar();
 
     try {
       if (doc.kind === 'text') {
         const text = await db.get('files', doc.id);
+        if (typeof text !== 'string' || !text) throw Object.assign(new Error('missing'), { code: 'missing' });
         this.view = new TextView(this, text || '');
       } else {
-        // No file on this device: download it from the account when it is saved there (added on another device).
-        const blob = (await db.get('files', doc.id)) || (await fetchDocFile(doc).catch(() => null));
-        if (!blob) throw new Error('missing');
-        const pdf = await openPdf(new Uint8Array(await blob.arrayBuffer()));
-        this.view = new PdfView(this, pdf);
+        this.view = await this.openFile(doc);
       }
-      await this.view.init();
+      if (this.closed) { this.view.destroy(); return; }
+      if (doc.kind === 'text') await this.view.init();
     } catch (e) {
-      this.pagesEl.innerHTML = `<div class="empty">${I.book}<p>This file could not be opened${e && e.name === 'PasswordException' ? ' (it is password-protected)' : ''}.</p><button class="btn" data-act="back">Back to library</button></div>`;
+      if (this.closed) return;
+      console.warn('open', e);
+      const why = e && e.name === 'PasswordException' ? 'This PDF is protected with a password, so it cannot be opened here.'
+        : e && e.code === 'missing' ? (account.signedIn() ? 'This document is not on this device and not in your account yet. Open Reading Studio once on the device where you added it, then try again.' : 'This document is not on this device. Sign in to open the documents saved in your account.')
+        : e && e.code === 'download' ? 'The document could not be downloaded from your account. Check your internet connection and try again.'
+        : 'This file could not be opened.';
+      this.pagesEl.innerHTML = `<div class="empty">${I.book}<p>${why}</p><button class="btn primary" data-act="again">Try again</button> <button class="btn" data-act="back">Back to library</button></div>`;
       return;
     }
     $('.total', this.root).textContent = this.view.n;
@@ -407,7 +449,10 @@ export class Reader {
     const start = Math.min(this.startPage || doc.lastPage || 1, this.view.n);
     requestAnimationFrame(() => { this.view.goto(start, doc.lastY || 0); this.onScroll(); });
     this.bindPages();
-    this.loadTexts();
+    // Reading the text of every page is heavy for a tablet: big books wait until the first pages are on the screen.
+    // Search and the assistant start it at once when they need it.
+    if (isTouch() || (doc.size || 0) > 20e6) this.textTimer = setTimeout(() => { if (!this.closed) this.loadTexts(); }, 6000);
+    else this.loadTexts();
     this.loadOutline();
     this.timer = setInterval(() => this.tick(), 15000);
     this.onKey = (e) => this.key(e);
@@ -415,6 +460,34 @@ export class Reader {
     this.onVis = () => { if (document.hidden) this.tick(true); };
     document.addEventListener('visibilitychange', this.onVis);
     await db.put('docs', { ...doc, openedAt: Date.now() });
+  }
+
+  /**
+   * The PDF from this device, or from the account when it was added on another device. Safari sometimes cannot read
+   * a file it kept earlier; then the copy in the account is downloaded once more.
+   */
+  async openFile(doc) {
+    const say = (m) => { const el = $('.openmsg', this.root); if (el) el.textContent = m; };
+    const download = async () => {
+      if (!inCloud(doc)) throw Object.assign(new Error('missing'), { code: 'missing' });
+      const mb = doc.size ? ` (${Math.max(1, Math.round(doc.size / 1048576))} MB)` : '';
+      say(`Downloading from your account${mb}…`);
+      const blob = await fetchDocFile(doc, (n, total) => { if (total > 1) say(`Downloading from your account${mb}… ${Math.round((n / total) * 100)}%`); }).catch(() => null);
+      if (!blob) throw Object.assign(new Error('download'), { code: 'download' });
+      say('Opening your document…');
+      return blob;
+    };
+    const show = async (blob) => {
+      const view = new PdfView(this, await openPdf(blob));
+      try { await view.init(); } catch (e) { view.destroy(); throw e; }
+      return view;
+    };
+    const kept = await localFile(doc.id);
+    if (!kept) return show(await download());
+    try { return await show(kept); } catch (e) {
+      if ((e && e.name === 'PasswordException') || !inCloud(doc)) throw e;
+      return show(await download());
+    }
   }
 
   // ---------- text of the pages (for search and AI) ----------
@@ -474,11 +547,15 @@ export class Reader {
 
   // ---------- top bar ----------
   bindBar() {
+    if (this.onBarClick) this.root.removeEventListener('click', this.onBarClick); // opened again after an error
     this.root.addEventListener('click', this.onBarClick = (e) => {
+      const failed = e.target.closest('.pfail');
+      if (failed) { const d = failed.closest('.page'); failed.remove(); this.view.render(+d.dataset.p); return; }
       const b = e.target.closest('[data-act]');
       if (!b || !this.root.contains(b)) return;
       const act = b.dataset.act;
-      if (act === 'back') this.exit();
+      if (act === 'again') this.open();
+      else if (act === 'back') this.exit();
       else if (act === 'zin') this.view && this.view.zoomStep(1);
       else if (act === 'zout') this.view && this.view.zoomStep(-1);
       else if (act === 'fit') this.view && this.view.setZoom('fit');
@@ -870,6 +947,8 @@ export class Reader {
   }
 
   destroy() {
+    this.closed = true;
+    clearTimeout(this.textTimer);
     clearInterval(this.timer);
     this.hideSelbar();
     document.removeEventListener('keydown', this.onKey);

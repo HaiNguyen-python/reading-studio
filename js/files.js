@@ -32,6 +32,31 @@ async function headers(extra = {}) {
 /** True when this document's PDF is saved in the signed-in account. */
 export const inCloud = (doc) => !!(doc && doc.kind === 'pdf' && doc.cloud && doc.cloud === account.userId());
 
+// The file that was downloaded last, for a browser that cannot keep files (private window, full storage).
+let lastFile = null;
+/** The PDF on this device: from the browser's storage, or the one just downloaded. */
+export async function localFile(docId) {
+  const f = await db.get('files', docId).catch(() => null);
+  if (f) return f;
+  return lastFile && lastFile.id === docId ? lastFile.blob : null;
+}
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/** One stored file, tried again when the connection breaks (a 25 MB part on mobile data). */
+async function getPart(name) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const h = await headers(); // asked again each time: a long download may outlive the access token
+      if (!h) return null;
+      const res = await fetch(objectUrl(account.userId(), name), { headers: h, cache: 'no-store' });
+      if (res.ok) return await res.blob();
+      if (res.status < 500 && res.status !== 429 && res.status !== 408) return null;
+    } catch (e) { if (attempt >= 3) throw e; }
+    if (attempt >= 3) return null;
+    await wait(1500 * (attempt + 1));
+  }
+}
+
 /**
  * Download the PDF of a document that is in the account, keep it on this device and return the Blob (or null).
  * onProgress(done, total) is called after each part, for a progress message.
@@ -41,16 +66,17 @@ export async function fetchDocFile(doc, onProgress = null) {
   const names = partNames(doc.id, doc.cloudParts || 1);
   const pieces = [];
   for (let i = 0; i < names.length; i++) {
-    const h = await headers(); // asked again for each part: a long download may outlive the access token
-    if (!h) return null;
-    const res = await fetch(objectUrl(account.userId(), names[i]), { headers: h, cache: 'no-store' });
-    if (!res.ok) return null;
-    pieces.push(await res.blob());
+    const piece = await getPart(names[i]);
+    if (!piece) return null;
+    pieces.push(piece);
     if (onProgress) onProgress(i + 1, names.length);
   }
   const blob = new Blob(pieces, { type: 'application/pdf' });
-  if (!blob.size || (doc.size && blob.size !== doc.size)) return null;
-  await db.put('files', blob, doc.id);
+  if (!blob.size || (names.length > 1 && doc.size && blob.size !== doc.size)) return null; // a part is missing
+  if (!/%PDF/.test(await blob.slice(0, 1024).text())) return null;
+  lastFile = { id: doc.id, blob };
+  // Without room to keep it, the document still opens; it is downloaded again next time.
+  try { await db.put('files', blob, doc.id); } catch { return blob; }
   const fresh = (await db.get('docs', doc.id)) || doc;
   delete fresh.missing;
   // raw: only this device's copy changes ("missing" is never sent), so nothing new has to be synced.

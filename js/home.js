@@ -574,6 +574,7 @@ async function library(body) {
           return;
         }
         if (doc.cloud && !account.signedIn()) { toast('Sign in to open the PDFs saved in your account.', 4000); signInDialog(); return; }
+        if (doc.kind === 'text') { toast(account.signedIn() ? 'This article is not in your account yet. Open it once on the device where you added it (signed in), then try again here.' : 'Sign in to open the articles saved in your account.', 7000); return; }
         toast(doc.size > MAX_CLOUD ? 'This PDF is larger than 200 MB, so it stays on the device where you added it. Open the same file again here.'
           : account.signedIn() ? 'This PDF is not in your account yet. Open Reading Studio on the device where you added it (signed in), and it is saved to your account by itself. Or open the same file here.'
           : 'Open the same PDF file again to reconnect it.', 7000);

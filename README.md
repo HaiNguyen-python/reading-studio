@@ -28,3 +28,9 @@ After changing files run `node tools/build-sw.mjs` to refresh the service worker
 
 GitHub Pages from `main`, root folder, custom domain `reading.haiedutech.com` (CNAME file).
 DNS: CNAME `reading` → `hainguyen-python.github.io`.
+
+## 2.1 (2026-12-30): documents open on every tablet and phone
+- pdf.js legacy build: the normal one needs iPadOS 17.4 or newer, so older iPads could not open any PDF.
+- Big PDFs are read piece by piece from the stored file (js/pdf.js openPdf); tablets keep fewer page pictures in memory.
+- A stored copy that Safari cannot read is downloaded again; clear messages and a Try again button.
+- Articles up to 600,000 characters are saved to the account.

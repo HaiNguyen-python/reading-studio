@@ -2,7 +2,7 @@
 // reading time follow them to another device (table public.reading_sync, one row per item, Row Level Security:
 // each account only sees its own rows). PDF files (up to 200 MB, in 25 MB parts) go to the account's private file storage
 // (files.js), so on another device a document downloads its PDF when it is opened. Pasted articles (up to
-// 150,000 characters) travel inside the library rows, because they are only text.
+// 600,000 characters) travel inside the library rows, because they are only text.
 //
 // Every local change is stamped with _mt (db.js). A sync sends what changed since the last one, then takes what
 // changed on the server; for each item the newer copy wins. Reading time is kept per device and added up.
@@ -14,7 +14,7 @@ import { uploadPending } from './files.js';
 const KINDS = { docs: 'doc', notes: 'note', vocab: 'vocab', list: 'list', days: 'day' };
 const STORE_OF = Object.fromEntries(Object.entries(KINDS).map(([s, k]) => [k, s]));
 const KEY_OF = { docs: 'id', notes: 'id', vocab: 'id', list: 'id', days: 'day' };
-const MAX_TEXT = 150000;
+const MAX_TEXT = 600000; // the longest article that is kept (home.js addText)
 const BATCH = 150;
 
 export const syncState = { status: 'off', at: 0, error: '' };
@@ -143,8 +143,11 @@ async function run() {
     if ((meta.push || 0) > Date.now()) meta.push = 0;
     const started = Date.now();
     const rows = await changes(meta.push || 0, dev);
-    for (let i = 0; i < rows.length; i += BATCH) {
-      await rest('reading_sync?on_conflict=user_id,kind,item_id', { method: 'POST', body: rows.slice(i, i + BATCH), prefer: 'resolution=merge-duplicates,return=minimal' });
+    // Send in groups of at most BATCH rows and about 1 MB (long articles travel inside their row).
+    for (let i = 0; i < rows.length;) {
+      const group = [];
+      for (let size = 0; i < rows.length && group.length < BATCH && (!group.length || size < 1e6); i++) { group.push(rows[i]); size += ((rows[i].data._text || '').length + 500); }
+      await rest('reading_sync?on_conflict=user_id,kind,item_id', { method: 'POST', body: group, prefer: 'resolution=merge-duplicates,return=minimal' });
     }
     meta.push = started;
     // Take what changed on the server (from any device) since the last pull.
