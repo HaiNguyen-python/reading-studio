@@ -109,7 +109,7 @@ function hero(signed) {
           </div>
         </div>
       </div>
-      <div class="drop" id="drop">${I.upload}<span><b>Drop a PDF here</b><small>up to 200 MB · stays in this browser</small></span></div>
+      <div class="drop" id="drop">${I.upload}<span><b>Drop a PDF here</b><small>up to 200 MB</small></span></div>
     </div>
   </section>`;
 }

@@ -67,7 +67,15 @@ async function start() {
       }
     });
   }
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    // A new version has just taken over: start it at once on the home screen, or after the reader is closed.
+    const had = !!navigator.serviceWorker.controller;
+    let fresh = false;
+    const restart = () => { if (fresh && !reader && !document.querySelector('dialog[open], #review > *') && !(document.activeElement && document.activeElement.matches('input, textarea'))) location.reload(); };
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !fresh) { fresh = true; restart(); } });
+    window.addEventListener('hashchange', () => setTimeout(restart, 300));
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
 }
 
 start().catch((e) => {

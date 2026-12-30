@@ -6,13 +6,15 @@ import { join, relative } from 'node:path';
 
 const root = new URL('..', import.meta.url).pathname;
 const SKIP = /^(tools|tests|node_modules|\.git)(\/|$)|^(sw\.js|README\.md|CNAME|package(-lock)?\.json|\.gitignore)$|\/cmaps\/|^data\/ipa-us\.txt$/;
+// Only kinds of files the site uses: a stray download in the folder once stopped every update from installing.
+const KEEP = /\.(html|css|js|mjs|json|webmanifest|png|svg|ico|webp|woff2|ttf|pfb|txt|pdf)$|(^|\/)LICENSE[^/]*$/;
 const files = [];
 const walk = (dir) => {
   for (const name of readdirSync(dir)) {
     const p = join(dir, name);
     const rel = relative(root, p).split('\\').join('/');
     if (SKIP.test(rel) || name.startsWith('.')) continue;
-    if (statSync(p).isDirectory()) walk(p); else files.push(rel);
+    if (statSync(p).isDirectory()) walk(p); else if (KEEP.test(rel)) files.push(rel); else console.warn(`not included: ${rel}`);
   }
 };
 walk(root);
